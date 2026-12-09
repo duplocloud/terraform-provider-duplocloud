@@ -113,9 +113,16 @@ func resourceAwsS3TableNamespaceCreate(ctx context.Context, d *schema.ResourceDa
 		return diag.Errorf("Error creating S3 table namespace '%s' in tenant %s: %s", name, tenantID, cerr)
 	}
 
-	d.SetId(fmt.Sprintf("%s/%s/%s", tenantID, bucketName, name))
+	id := fmt.Sprintf("%s/%s/%s", tenantID, bucketName, name)
+	diags := waitForResourceToBePresentAfterCreate(ctx, d, "S3 table namespace", id, func() (interface{}, duplosdk.ClientError) {
+		return c.S3TableNamespaceGet(tenantID, bucketName, name)
+	})
+	if diags != nil {
+		return diags
+	}
+	d.SetId(id)
 
-	diags := resourceAwsS3TableNamespaceRead(ctx, d, m)
+	diags = resourceAwsS3TableNamespaceRead(ctx, d, m)
 	log.Printf("[TRACE] resourceAwsS3TableNamespaceCreate(%s, %s, %s): end", tenantID, bucketName, name)
 	return diags
 }
