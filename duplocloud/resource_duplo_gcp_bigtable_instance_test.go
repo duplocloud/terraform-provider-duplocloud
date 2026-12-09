@@ -200,6 +200,14 @@ func TestValidateBigtableStorageTargets(t *testing.T) {
 		{"HDD", 16384, true},
 		{"HDD", 5120, false},
 		{"HDD", 16385, false},
+		{"", 0, true},
+		{"", 2560, true},
+		{"", 5120, true},
+		{"", 8192, true},
+		{"", 16384, true},
+		{"", 2559, false},
+		{"", 6000, false},
+		{"", 16385, false},
 	} {
 		err := validateBigtableStorageTargets([]interface{}{bigtableClusterWithStorageTarget(tc.target)}, tc.storageType)
 		if tc.ok {
@@ -209,6 +217,26 @@ func TestValidateBigtableStorageTargets(t *testing.T) {
 		}
 	}
 	assert.NoError(t, validateBigtableStorageTargets([]interface{}{bigtableManualCluster("c1", "us-east1-b", 3)}, "SSD"), "manual cluster")
+	assert.ErrorContains(t, validateBigtableStorageTargets([]interface{}{bigtableClusterWithStorageTarget(6000)}, ""), "for SSD storage or between 8192 and 16384 for HDD", "unknown storage type names both ranges")
+}
+
+func TestSuppressBigtableDefaultStorageTarget(t *testing.T) {
+	for _, tc := range []struct {
+		storageType string
+		old, new    string
+		suppressed  bool
+	}{
+		{"SSD", "2560", "0", true},
+		{"SSD", "8192", "0", false},
+		{"SSD", "4000", "0", false},
+		{"SSD", "2560", "2560", false},
+		{"SSD", "2560", "4000", false},
+		{"HDD", "8192", "0", true},
+		{"HDD", "2560", "0", false},
+	} {
+		d := schema.TestResourceDataRaw(t, gcpBigtableInstanceSchema(), map[string]interface{}{"storage_type": tc.storageType})
+		assert.Equal(t, tc.suppressed, suppressBigtableDefaultStorageTarget("cluster.0.autoscaling_config.0.storage_target", tc.old, tc.new, d), "%s old=%s new=%s", tc.storageType, tc.old, tc.new)
+	}
 }
 
 // bigtableRawConfig builds a raw configuration of the resource's own type holding the
@@ -278,6 +306,13 @@ func bigtableAutoscaledRequest(minNodes, maxNodes, cpu, storage int) *duplosdk.D
 	}
 }
 
+// bigtableLiveAutoscaled builds a listed cluster of the given storage type.
+func bigtableLiveAutoscaled(storageType, minNodes, maxNodes, cpu, storage int) *duplosdk.DuploBigtableCluster {
+	cl := bigtableAutoscaledRequest(minNodes, maxNodes, cpu, storage)
+	cl.DefaultStorageType = storageType
+	return cl
+}
+
 func TestBigtableClusterUpdateApplied_Manual(t *testing.T) {
 	want := &duplosdk.DuploBigtableCluster{ServeNodes: 5}
 
@@ -288,9 +323,12 @@ func TestBigtableClusterUpdateApplied_Manual(t *testing.T) {
 func TestBigtableClusterUpdateApplied_Autoscaling(t *testing.T) {
 	want := bigtableAutoscaledRequest(1, 5, 50, 0)
 
-	assert.True(t, bigtableClusterUpdateApplied(bigtableAutoscaledRequest(1, 5, 50, 2560), want), "default storage target")
-	assert.False(t, bigtableClusterUpdateApplied(bigtableAutoscaledRequest(1, 3, 50, 2560), want), "old limits")
-	assert.False(t, bigtableClusterUpdateApplied(bigtableAutoscaledRequest(1, 5, 60, 2560), want), "old cpu target")
+	assert.True(t, bigtableClusterUpdateApplied(bigtableLiveAutoscaled(duplosdk.BigtableStorageSSD, 1, 5, 50, 2560), want), "SSD default storage target")
+	assert.True(t, bigtableClusterUpdateApplied(bigtableLiveAutoscaled(duplosdk.BigtableStorageHDD, 1, 5, 50, 8192), want), "HDD default storage target")
+	assert.False(t, bigtableClusterUpdateApplied(bigtableLiveAutoscaled(duplosdk.BigtableStorageSSD, 1, 5, 50, 4000), want), "previous target still live")
+	assert.False(t, bigtableClusterUpdateApplied(bigtableLiveAutoscaled(duplosdk.BigtableStorageHDD, 1, 5, 50, 2560), want), "SSD default on an HDD cluster")
+	assert.False(t, bigtableClusterUpdateApplied(bigtableLiveAutoscaled(duplosdk.BigtableStorageSSD, 1, 3, 50, 2560), want), "old limits")
+	assert.False(t, bigtableClusterUpdateApplied(bigtableLiveAutoscaled(duplosdk.BigtableStorageSSD, 1, 5, 60, 2560), want), "old cpu target")
 	assert.False(t, bigtableClusterUpdateApplied(&duplosdk.DuploBigtableCluster{ServeNodes: 5}, want), "not yet autoscaled")
 
 	want = bigtableAutoscaledRequest(1, 5, 50, 4000)
@@ -350,6 +388,11 @@ func TestBigtableInstanceName_Validated(t *testing.T) {
 func TestBigtableInstanceTypeChangeNeedsRecreate(t *testing.T) {
 	assert.True(t, bigtableInstanceTypeChangeNeedsRecreate("PRODUCTION", "DEVELOPMENT"), "downgrade")
 	assert.False(t, bigtableInstanceTypeChangeNeedsRecreate("DEVELOPMENT", "PRODUCTION"), "upgrade")
+}
+
+func TestBigtableUnknownInstanceTypeError(t *testing.T) {
+	assert.ErrorContains(t, bigtableUnknownInstanceTypeError("PRODUCTION"), "'instance_type' of a PRODUCTION instance must be known at plan time")
+	assert.NoError(t, bigtableUnknownInstanceTypeError("DEVELOPMENT"), "a DEVELOPMENT instance can take either value in place or by replacement")
 }
 
 func TestBigtableClusterID_Validated(t *testing.T) {

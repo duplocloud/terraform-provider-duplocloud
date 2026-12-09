@@ -6,6 +6,7 @@ import (
 	"log"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,9 +70,10 @@ func gcpBigtableClusterSchema() map[string]*schema.Schema {
 					"storage_target": {
 						Description: "The target storage utilization in GiB per node that drives autoscaling. " +
 							"Must be 2560-5120 for `SSD` or 8192-16384 for `HDD`. Defaults to the GCP recommended value when unset.",
-						Type:     schema.TypeInt,
-						Optional: true,
-						Computed: true,
+						Type:             schema.TypeInt,
+						Optional:         true,
+						Computed:         true,
+						DiffSuppressFunc: suppressBigtableDefaultStorageTarget,
 					},
 				},
 			},
@@ -562,13 +564,28 @@ func expandGcpBigtableCluster(cfg map[string]interface{}, storageType int) *dupl
 func customizeGcpBigtableInstanceDiff(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
 	if diff.Id() != "" && diff.HasChange("instance_type") {
 		o, n := diff.GetChange("instance_type")
-		if bigtableInstanceTypeChangeNeedsRecreate(o.(string), n.(string)) {
+		if !diff.NewValueKnown("instance_type") {
+			if err := bigtableUnknownInstanceTypeError(o.(string)); err != nil {
+				return err
+			}
+		} else if bigtableInstanceTypeChangeNeedsRecreate(o.(string), n.(string)) {
 			if err := diff.ForceNew("instance_type"); err != nil {
 				return err
 			}
 		}
 	}
 	return validateBigtableClusters(ctx, diff, m)
+}
+
+// bigtableUnknownInstanceTypeError rejects a plan whose instance_type is not known yet
+// on an existing PRODUCTION instance. Whether that change needs a replacement is only
+// decidable from the value, and forcing one while it is unknown would replace an
+// instance that apply may find is still PRODUCTION.
+func bigtableUnknownInstanceTypeError(old string) error {
+	if old != "PRODUCTION" {
+		return nil
+	}
+	return fmt.Errorf("'instance_type' of a PRODUCTION instance must be known at plan time, since a change to DEVELOPMENT replaces the instance; set it to a literal value")
 }
 
 // bigtableInstanceTypeChangeNeedsRecreate reports whether an instance_type change cannot
@@ -692,12 +709,9 @@ func validateBigtableScalingModes(config cty.Value) error {
 
 // validateBigtableStorageTargets checks each autoscaling storage_target against the
 // range GCP accepts for the instance's storage type: 2560-5120 GiB per node for SSD and
-// 8192-16384 for HDD. A target of 0 (or unset) asks for the GCP default.
+// 8192-16384 for HDD. A target of 0 (or unset) asks for the GCP default. While
+// storage_type is not known at plan time it is "", and a target in either range passes.
 func validateBigtableStorageTargets(clusters []interface{}, storageType string) error {
-	lo, hi := 2560, 5120
-	if storageType == "HDD" {
-		lo, hi = 8192, 16384
-	}
 	for _, raw := range clusters {
 		cfg := raw.(map[string]interface{})
 		ac, _ := cfg["autoscaling_config"].([]interface{})
@@ -705,11 +719,51 @@ func validateBigtableStorageTargets(clusters []interface{}, storageType string) 
 			continue
 		}
 		target, _ := ac[0].(map[string]interface{})["storage_target"].(int)
-		if target != 0 && (target < lo || target > hi) {
-			return fmt.Errorf("cluster %q: autoscaling 'storage_target' (%d) must be between %d and %d GiB per node for %s storage", cfg["cluster_id"], target, lo, hi, storageType)
+		if target == 0 || bigtableStorageTargetInRange(storageType, target) {
+			continue
 		}
+		if storageType == "" {
+			return fmt.Errorf("cluster %q: autoscaling 'storage_target' (%d) must be between 2560 and 5120 GiB per node for SSD storage or between 8192 and 16384 for HDD", cfg["cluster_id"], target)
+		}
+		lo, hi := bigtableStorageTargetRange(storageType)
+		return fmt.Errorf("cluster %q: autoscaling 'storage_target' (%d) must be between %d and %d GiB per node for %s storage", cfg["cluster_id"], target, lo, hi, storageType)
 	}
 	return nil
+}
+
+// bigtableStorageTargetRange returns the inclusive storage_target bounds GCP accepts
+// for a storage type. The lower bound is also the default GCP applies to a target of 0.
+func bigtableStorageTargetRange(storageType string) (lo, hi int) {
+	if storageType == "HDD" {
+		return 8192, 16384
+	}
+	return 2560, 5120
+}
+
+func bigtableStorageTargetInRange(storageType string, target int) bool {
+	if storageType == "" {
+		return bigtableStorageTargetInRange("SSD", target) || bigtableStorageTargetInRange("HDD", target)
+	}
+	lo, hi := bigtableStorageTargetRange(storageType)
+	return target >= lo && target <= hi
+}
+
+// bigtableStorageTargetIsDefault reports whether a live storage_target is the value GCP
+// applies when a request asks for 0.
+func bigtableStorageTargetIsDefault(storageType string, target int) bool {
+	lo, _ := bigtableStorageTargetRange(storageType)
+	return target == lo
+}
+
+// suppressBigtableDefaultStorageTarget hides the diff a storage_target of 0 would show
+// on every plan. Read stores the default GCP applied, and the configuration still says 0.
+// An omitted storage_target is null in the configuration and does not come through here.
+func suppressBigtableDefaultStorageTarget(k, old, new string, d *schema.ResourceData) bool {
+	if new != "0" {
+		return false
+	}
+	live, err := strconv.Atoi(old)
+	return err == nil && bigtableStorageTargetIsDefault(d.Get("storage_type").(string), live)
 }
 
 // validateBigtableClusterTransitions rejects the changes to an existing cluster
@@ -864,8 +918,9 @@ func gcpBigtableWaitUntilClustersUpdated(ctx context.Context, c *duplosdk.Client
 
 // bigtableClusterUpdateApplied reports whether a listed cluster reflects a requested
 // update. An autoscaled cluster is compared on its autoscaling settings, since its node
-// count moves on its own; a storage target of 0 asks for the GCP default, so any value
-// satisfies it. A manually scaled cluster is compared on its node count.
+// count moves on its own; a storage target of 0 asks for the GCP default, so only the
+// default for the cluster's storage type satisfies it. A manually scaled cluster is
+// compared on its node count.
 func bigtableClusterUpdateApplied(got, want *duplosdk.DuploBigtableCluster) bool {
 	if want.ClusterConfig != nil && want.ClusterConfig.ClusterAutoscalingConfig != nil {
 		if got.ClusterConfig == nil || got.ClusterConfig.ClusterAutoscalingConfig == nil {
@@ -876,8 +931,10 @@ func bigtableClusterUpdateApplied(got, want *duplosdk.DuploBigtableCluster) bool
 			g.AutoscalingTargets.CpuUtilizationPercent != w.AutoscalingTargets.CpuUtilizationPercent {
 			return false
 		}
-		return w.AutoscalingTargets.StorageUtilizationGibPerNode == 0 ||
-			g.AutoscalingTargets.StorageUtilizationGibPerNode == w.AutoscalingTargets.StorageUtilizationGibPerNode
+		if w.AutoscalingTargets.StorageUtilizationGibPerNode == 0 {
+			return bigtableStorageTargetIsDefault(bigtableStorageToString(got.DefaultStorageType), g.AutoscalingTargets.StorageUtilizationGibPerNode)
+		}
+		return g.AutoscalingTargets.StorageUtilizationGibPerNode == w.AutoscalingTargets.StorageUtilizationGibPerNode
 	}
 	return got.ServeNodes == want.ServeNodes
 }
