@@ -50,6 +50,9 @@ func (c *Client) S3TableGet(tenantID, name string) (*DuploS3TableResource, Clien
 		fmt.Sprintf("v3/subscriptions/%s/aws/s3TableBuckets/%s", tenantID, name),
 		&rp,
 	)
+	if rp.Name == "" {
+		return nil, err
+	}
 	return &rp, err
 }
 
@@ -81,6 +84,9 @@ func (c *Client) S3TableNamespaceGet(tenantID, bucketName, name string) (*DuploS
 		fmt.Sprintf("v3/subscriptions/%s/aws/s3TableBuckets/%s/namespaces/%s", tenantID, bucketName, name),
 		&rp,
 	)
+	if rp.Name == "" {
+		return nil, err
+	}
 	return &rp, err
 }
 

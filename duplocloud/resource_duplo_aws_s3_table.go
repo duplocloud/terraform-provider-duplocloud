@@ -92,6 +92,11 @@ func resourceAwsS3TableRead(ctx context.Context, d *schema.ResourceData, m inter
 		}
 		return diag.FromErr(cerr)
 	}
+	if duplo == nil {
+		log.Printf("[TRACE] resourceAwsS3TableRead(%s, %s): not found", tenantID, name)
+		d.SetId("")
+		return nil
+	}
 
 	d.Set("tenant_id", tenantID)
 	d.Set("name", name)

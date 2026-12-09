@@ -85,6 +85,11 @@ func resourceAwsS3TableNamespaceRead(ctx context.Context, d *schema.ResourceData
 		}
 		return diag.FromErr(cerr)
 	}
+	if duplo == nil {
+		log.Printf("[TRACE] resourceAwsS3TableNamespaceRead(%s, %s, %s): not found", tenantID, bucketName, name)
+		d.SetId("")
+		return nil
+	}
 
 	d.Set("tenant_id", tenantID)
 	d.Set("table_bucket_name", bucketName)
