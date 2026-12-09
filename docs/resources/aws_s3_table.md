@@ -30,7 +30,7 @@ resource "duplocloud_aws_s3_table" "table" {
 
 ### Required
 
-- `name` (String) The name of the S3 table bucket.
+- `name` (String) The short name of the S3 table bucket. Duplo will add a prefix to the name. You can retrieve the full name from the `fullname` attribute.
 - `tenant_id` (String) The GUID of the tenant that the S3 table bucket will be created in.
 
 ### Optional

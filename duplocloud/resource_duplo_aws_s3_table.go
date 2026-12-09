@@ -23,7 +23,7 @@ func duploAwsS3TableSchema() map[string]*schema.Schema {
 			ValidateFunc: validation.IsUUID,
 		},
 		"name": {
-			Description: "The name of the S3 table bucket.",
+			Description: "The short name of the S3 table bucket. Duplo will add a prefix to the name. You can retrieve the full name from the `fullname` attribute.",
 			Type:        schema.TypeString,
 			Required:    true,
 			ForceNew:    true,
