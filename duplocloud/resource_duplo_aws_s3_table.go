@@ -78,9 +78,13 @@ func resourceAwsS3TableRead(ctx context.Context, d *schema.ResourceData, m inter
 	log.Printf("[TRACE] resourceAwsS3TableRead(%s, %s): start", tenantID, name)
 
 	c := m.(*duplosdk.Client)
+	features, _ := c.AdminGetSystemFeatures()
 	fullName, cerr := c.GetDuploServicesNameWithAws(tenantID, name)
 	if cerr != nil {
 		return diag.Errorf("resourceAwsS3TableRead: Unable to retrieve duplo service name (tenant: %s, name: %s, error: %s)", tenantID, name, cerr)
+	}
+	if features != nil && features.IsTagsBasedResourceMgmtEnabled {
+		fullName = features.S3BucketNamePrefix + name
 	}
 
 	duplo, cerr := c.S3TableGet(tenantID, fullName)
@@ -115,9 +119,13 @@ func resourceAwsS3TableCreate(ctx context.Context, d *schema.ResourceData, m int
 	log.Printf("[TRACE] resourceAwsS3TableCreate(%s, %s): start", tenantID, name)
 
 	c := m.(*duplosdk.Client)
+	features, _ := c.AdminGetSystemFeatures()
 	fullName, cerr := c.GetDuploServicesNameWithAws(tenantID, name)
 	if cerr != nil {
 		return diag.Errorf("resourceAwsS3TableCreate: Unable to retrieve duplo service name (tenant: %s, name: %s, error: %s)", tenantID, name, cerr)
+	}
+	if features != nil && features.IsTagsBasedResourceMgmtEnabled {
+		fullName = features.S3BucketNamePrefix + name
 	}
 
 	_, cerr = c.S3TableCreate(tenantID, &duplosdk.DuploS3TableRequest{Name: name})
