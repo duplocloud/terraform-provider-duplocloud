@@ -149,6 +149,9 @@ func resourceAwsS3TableDelete(ctx context.Context, d *schema.ResourceData, m int
 
 	c := m.(*duplosdk.Client)
 	fullName := d.Get("fullname").(string)
+	if fullName == "" {
+		return diag.Errorf("resourceAwsS3TableDelete: missing fullname for S3 table bucket '%s' in tenant %s; refusing to delete with an empty name", name, tenantID)
+	}
 
 	cerr := c.S3TableDelete(tenantID, fullName)
 	if cerr != nil {
