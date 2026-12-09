@@ -79,11 +79,33 @@ type DuploRdsInstance struct {
 	IsAutoScalingEnabled               bool                    `json:"IsAutoScalingEnabled"`
 	MaxAllocatedStorage                int                     `json:"MaxAllocatedStorage"`
 	IsGlobalClusterMember              bool                    `json:"IsGlobalClusterMember"`
+
+	// Global database membership details reported by the backend. They are only
+	// read back (never sent on create), and let the read replica resource tell a
+	// global secondary cluster apart from a regular one before adding a reader.
+	GlobalClusterId         string `json:"GlobalClusterId,omitempty"`
+	GlobalClusterMemberRole string `json:"GlobalClusterMemberRole,omitempty"`
+	IsHeadlessCluster       bool   `json:"IsHeadlessCluster,omitempty"`
+}
+
+const (
+	RDS_GLOBAL_CLUSTER_ROLE_PRIMARY   = "primary"
+	RDS_GLOBAL_CLUSTER_ROLE_SECONDARY = "secondary"
+)
+
+// IsGlobalSecondaryCluster reports whether this record is the secondary cluster
+// of an Aurora global database, mirroring the backend's IsGlobalSecondaryCluster.
+func (r *DuploRdsInstance) IsGlobalSecondaryCluster() bool {
+	return r != nil && r.IsGlobalClusterMember && strings.EqualFold(r.GlobalClusterMemberRole, RDS_GLOBAL_CLUSTER_ROLE_SECONDARY)
 }
 
 type V2ScalingConfiguration struct {
-	MinCapacity float64 `json:"MinCapacity,omitempty"`
-	MaxCapacity float64 `json:"MaxCapacity,omitempty"`
+	// MinCapacity has no omitempty: a value of 0 is valid (Aurora Serverless v2
+	// scale-to-zero / auto-pause) and must be serialized explicitly so the
+	// backend receives a definite value rather than treating it as unset.
+	MinCapacity           float64 `json:"MinCapacity"`
+	MaxCapacity           float64 `json:"MaxCapacity,omitempty"`
+	SecondsUntilAutoPause int     `json:"SecondsUntilAutoPause,omitempty"`
 }
 
 // DuploRdsInstancePasswordChange is a Duplo SDK object that represents an RDS instance password change
@@ -383,7 +405,7 @@ func (c *Client) UpdateRdsCluster(tenantID string, duploObject DuploRdsUpdateClu
 func (c *Client) RdsModifyAuroraV2ServerlessInstanceSize(tenantID string, duploObject DuploRdsModifyAuroraV2ServerlessInstanceSize) ClientError {
 	return c.postAPI(
 		fmt.Sprintf("RdsModifyAuroraV2ServerlessInstanceSize(%s, %s)", tenantID, duploObject.ClusterIdentifier),
-		fmt.Sprintf("v3/subscriptions/%s/aws/modifyAuroraV2Serverless", tenantID),
+		fmt.Sprintf("v3/subscriptions/%s/aws/rds/cluster/%s/auroraToV2Serverless", tenantID, duploObject.ClusterIdentifier),
 		&duploObject,
 		nil,
 	)
@@ -608,7 +630,8 @@ type DuploRDSGlobalDatabaseRegionInfo struct {
 }
 
 type DuploRDSGlobalDatabase struct {
-	TenantID string `json:"tenantId"`
+	TenantID           string `json:"tenantId"`
+	EncryptionKmsKeyId string `json:"EncryptionKmsKeyId,omitempty"`
 }
 
 func (c *Client) CreateRDSDBSecondaryDB(tenantID, instanceId, region string, rq DuploRDSGlobalDatabase) (*DuploRDSGlobalDatabaseResponse, ClientError) {

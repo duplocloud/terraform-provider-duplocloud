@@ -3,12 +3,20 @@
 page_title: "duplocloud_azure_key_vault_secret Resource - terraform-provider-duplocloud"
 subcategory: ""
 description: |-
-  duplocloud_azure_key_vault_secret manages a Key Vault Secret in Duplo.
+  duplocloud_azure_infra_secret manages an infrastructure-level Azure Key Vault Secret in Duplo.
 ---
 
 # duplocloud_azure_key_vault_secret (Resource)
 
-`duplocloud_azure_key_vault_secret` manages a Key Vault Secret in Duplo.
+> **Deprecated:** `duplocloud_azure_key_vault_secret` has been renamed to [`duplocloud_azure_infra_secret`](./azure_infra_secret.md). Please update your configuration to use the new resource name. The old name remains as an alias and will be removed in a future release.
+>
+> To migrate existing state without recreating the secret:
+>
+> ```shell
+> terraform state mv duplocloud_azure_key_vault_secret.<name> duplocloud_azure_infra_secret.<name>
+> ```
+
+`duplocloud_azure_infra_secret` manages an infrastructure-level Azure Key Vault Secret in Duplo.
 
 ## Example Usage
 
@@ -20,7 +28,7 @@ resource "duplocloud_tenant" "myapp" {
 
 resource "duplocloud_azure_key_vault_secret" "myapp" {
   tenant_id = duplocloud_tenant.myapp.tenant_id
-  name      = "base01-test"
+  name      = "${duplocloud_tenant.myapp.account_name}-test"
   value     = "tst"
   type      = "duplo_container_env"
 }
@@ -31,7 +39,7 @@ resource "duplocloud_azure_key_vault_secret" "myapp" {
 
 ### Required
 
-- `name` (String) Specifies the name of the Key Vault Secret. Changing this forces a new resource to be created.
+- `name` (String) Specifies the name of the Key Vault Secret. Must start with the tenant's account name (case-insensitive); the Duplo backend filters list results by this prefix, so secrets without it cannot be retrieved after creation. Changing this forces a new resource to be created.
 - `tenant_id` (String) The GUID of the tenant that the key vault secret will be created in.
 - `value` (String, Sensitive) Specifies the value of the Key vault secret.
 

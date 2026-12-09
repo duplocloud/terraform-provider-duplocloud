@@ -308,6 +308,38 @@ func flattenSysctls(sysctls []v1.Sysctl) []interface{} {
 	return att
 }
 
+func expandTolerations(in []interface{}) ([]v1.Toleration, error) {
+	out := make([]v1.Toleration, 0, len(in))
+	for _, raw := range in {
+		m, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		t := v1.Toleration{}
+		if v, ok := m["key"].(string); ok && v != "" {
+			t.Key = v
+		}
+		if v, ok := m["operator"].(string); ok && v != "" {
+			t.Operator = v1.TolerationOperator(v)
+		}
+		if v, ok := m["value"].(string); ok && v != "" {
+			t.Value = v
+		}
+		if v, ok := m["effect"].(string); ok && v != "" {
+			t.Effect = v1.TaintEffect(v)
+		}
+		if v, ok := m["toleration_seconds"].(string); ok && v != "" {
+			secs, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("toleration_seconds: %w", err)
+			}
+			t.TolerationSeconds = &secs
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
 func flattenTolerations(tolerations []v1.Toleration) []interface{} {
 	att := []interface{}{}
 	for _, v := range tolerations {
@@ -711,6 +743,14 @@ func expandPodSpec(p []interface{}) (*v1.PodSpec, error) {
 		obj.Affinity = a
 	}
 
+	if v, ok := in["toleration"].([]interface{}); ok && len(v) > 0 {
+		tolerations, err := expandTolerations(v)
+		if err != nil {
+			return obj, err
+		}
+		obj.Tolerations = tolerations
+	}
+
 	if v, ok := in["automount_service_account_token"].(bool); ok {
 		obj.AutomountServiceAccountToken = ptrToBool(v)
 	}
@@ -886,6 +926,70 @@ func expandPodSpecVolumes(volumes []interface{}) ([]v1.Volume, error) {
 				vol.Projected = obj
 			}
 		}
+
+		// Sources shared with persistent volumes. Leaving any of these out makes
+		// the volume reach the API with no source at all, which Kubernetes then
+		// defaults to `emptyDir: {}`.
+		if vmp, ok := mp["host_path"].([]interface{}); ok {
+			vol.HostPath = expandHostPathVolumeSource(vmp)
+		}
+		if vmp, ok := mp["aws_elastic_block_store"].([]interface{}); ok {
+			vol.AWSElasticBlockStore = expandAWSElasticBlockStoreVolumeSource(vmp)
+		}
+		if vmp, ok := mp["azure_disk"].([]interface{}); ok {
+			vol.AzureDisk = expandAzureDiskVolumeSource(vmp)
+		}
+		if vmp, ok := mp["azure_file"].([]interface{}); ok {
+			vol.AzureFile = expandAzureFileVolumeSource(vmp)
+		}
+		if vmp, ok := mp["ceph_fs"].([]interface{}); ok {
+			vol.CephFS = expandCephFSVolumeSource(vmp)
+		}
+		if vmp, ok := mp["cinder"].([]interface{}); ok {
+			vol.Cinder = expandCinderVolumeSource(vmp)
+		}
+		if vmp, ok := mp["fc"].([]interface{}); ok {
+			vol.FC = expandFCVolumeSource(vmp)
+		}
+		if vmp, ok := mp["flex_volume"].([]interface{}); ok {
+			vol.FlexVolume = expandFlexVolumeSource(vmp)
+		}
+		if vmp, ok := mp["flocker"].([]interface{}); ok {
+			vol.Flocker = expandFlockerVolumeSource(vmp)
+		}
+		if vmp, ok := mp["gce_persistent_disk"].([]interface{}); ok {
+			vol.GCEPersistentDisk = expandGCEPersistentDiskVolumeSource(vmp)
+		}
+		if vmp, ok := mp["glusterfs"].([]interface{}); ok {
+			vol.Glusterfs = expandGlusterfsVolumeSource(vmp)
+		}
+		if vmp, ok := mp["iscsi"].([]interface{}); ok {
+			vol.ISCSI = expandISCSIVolumeSource(vmp)
+		}
+		if vmp, ok := mp["nfs"].([]interface{}); ok {
+			vol.NFS = expandNFSVolumeSource(vmp)
+		}
+		if vmp, ok := mp["photon_persistent_disk"].([]interface{}); ok {
+			vol.PhotonPersistentDisk = expandPhotonPersistentDiskVolumeSource(vmp)
+		}
+		if vmp, ok := mp["quobyte"].([]interface{}); ok {
+			vol.Quobyte = expandQuobyteVolumeSource(vmp)
+		}
+		if vmp, ok := mp["rbd"].([]interface{}); ok {
+			vol.RBD = expandRBDVolumeSource(vmp)
+		}
+		if vmp, ok := mp["vsphere_volume"].([]interface{}); ok {
+			vol.VsphereVolume = expandVsphereVirtualDiskVolumeSource(vmp)
+		}
+
+		// A local volume only exists on a PersistentVolume. There is nothing to
+		// expand it into, so the volume would reach the API with no source and
+		// Kubernetes would default it to `emptyDir: {}` - fail instead of
+		// quietly handing back a different volume than the one declared.
+		if vmp, ok := mp["local"].([]interface{}); ok && len(vmp) > 0 && vmp[0] != nil {
+			return nil, fmt.Errorf("volume %q: a local block cannot be used on a pod volume, because LocalVolumeSource only exists on a PersistentVolume. Use host_path for a path on the node, or reference the PersistentVolume through persistent_volume_claim", vol.Name)
+		}
+
 		vols = append(vols, vol)
 	}
 	return vols, nil
@@ -1109,9 +1213,10 @@ func expandEmptyDir(dir []interface{}) (*v1.EmptyDirVolumeSource, error) {
 
 		dirBody.Medium = v1.StorageMedium(med)
 	}
-	if v, ok := dirMap["size_limit"]; ok {
-
-		qty, err := resource.ParseQuantity(v.(string))
+	// size_limit is optional with no default, so an unset one arrives as "" -
+	// parsing that fails with a quantity regex error that names no attribute.
+	if v, ok := dirMap["size_limit"].(string); ok && v != "" {
+		qty, err := resource.ParseQuantity(v)
 		if err != nil {
 			return nil, err
 		}
