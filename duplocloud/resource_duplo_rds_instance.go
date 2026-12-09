@@ -1089,7 +1089,14 @@ func rdsInstanceToState(duploObject *duplosdk.DuploRdsInstance, d *schema.Resour
 		}
 	}
 	jo["master_username"] = duploObject.MasterUsername
-	jo["master_password"] = duploObject.MasterPassword
+
+	// Duplo can be configured to keep the master password only in AWS Secrets Manager, in which case the
+	// API returns it empty. Overwriting state with "" would then show a spurious diff on every plan for a
+	// config that still carries the real password. Keys absent from this map are never passed to d.Set,
+	// so leaving it out preserves whatever state already holds.
+	if duploObject.MasterPassword != "" {
+		jo["master_password"] = duploObject.MasterPassword
+	}
 	jo["engine"] = duploObject.Engine
 	jo["engine_version"] = duploObject.EngineVersion
 	jo["availability_zone"] = duploObject.AvailabilityZone
