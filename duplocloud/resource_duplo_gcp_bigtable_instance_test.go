@@ -1,12 +1,14 @@
 package duplocloud
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
 	"github.com/duplocloud/terraform-provider-duplocloud/duplosdk"
 	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -393,6 +395,101 @@ func TestBigtableInstanceTypeChangeNeedsRecreate(t *testing.T) {
 func TestBigtableUnknownInstanceTypeError(t *testing.T) {
 	assert.ErrorContains(t, bigtableUnknownInstanceTypeError("PRODUCTION"), "'instance_type' of a PRODUCTION instance must be known at plan time")
 	assert.NoError(t, bigtableUnknownInstanceTypeError("DEVELOPMENT"), "a DEVELOPMENT instance can take either value in place or by replacement")
+}
+
+// bigtableRawObject is bigtableRawConfig with the given top-level attributes set.
+func bigtableRawObject(attrs map[string]cty.Value, clusters ...map[string]cty.Value) cty.Value {
+	vals := bigtableRawConfig(clusters...).AsValueMap()
+	for name, v := range attrs {
+		vals[name] = v
+	}
+	return cty.ObjectVal(vals)
+}
+
+func bigtableRawManualCluster(id, zone string, numNodes int64) map[string]cty.Value {
+	return map[string]cty.Value{
+		"cluster_id": cty.StringVal(id),
+		"zone":       cty.StringVal(zone),
+		"num_nodes":  cty.NumberIntVal(numNodes),
+	}
+}
+
+const bigtablePlanTenantID = "a1b2c3d4-0000-4000-8000-000000000001"
+
+// bigtablePlanState is the state of an existing instance with one cluster in zone.
+func bigtablePlanState(instanceType, zone string) cty.Value {
+	return bigtableRawObject(map[string]cty.Value{
+		"id":               cty.StringVal(bigtablePlanTenantID + "/my-bigtable"),
+		"tenant_id":        cty.StringVal(bigtablePlanTenantID),
+		"name":             cty.StringVal("my-bigtable"),
+		"display_name":     cty.StringVal("my-bigtable"),
+		"instance_type":    cty.StringVal(instanceType),
+		"storage_type":     cty.StringVal("SSD"),
+		"state":            cty.StringVal("READY"),
+		"wait_until_ready": cty.True,
+	}, bigtableRawManualCluster("c1", zone, 3))
+}
+
+func bigtablePlanConfig(instanceType cty.Value, storageType, zone string) cty.Value {
+	return bigtableRawObject(map[string]cty.Value{
+		"tenant_id":     cty.StringVal(bigtablePlanTenantID),
+		"name":          cty.StringVal("my-bigtable"),
+		"instance_type": instanceType,
+		"storage_type":  cty.StringVal(storageType),
+	}, bigtableRawManualCluster("c1", zone, 3))
+}
+
+// bigtablePlan drives the real plan path, so the CustomizeDiff sees the prior state and
+// an unknown value as Terraform hands them over.
+func bigtablePlan(t *testing.T, state, config cty.Value) (*terraform.InstanceDiff, error) {
+	t.Helper()
+	r := resourceGcpBigtableInstance()
+
+	is, err := r.ShimInstanceStateFromValue(state)
+	assert.NoError(t, err)
+	is.RawState = state
+	is.RawConfig = config
+	is.RawPlan = config
+
+	return r.SimpleDiff(context.Background(), is, terraform.NewResourceConfigShimmed(config, r.CoreConfigSchema()), nil)
+}
+
+func TestBigtablePlan_UnknownInstanceTypeOnProduction_Rejected(t *testing.T) {
+	_, err := bigtablePlan(t, bigtablePlanState("PRODUCTION", "us-east1-b"), bigtablePlanConfig(cty.UnknownVal(cty.String), "SSD", "us-east1-b"))
+
+	assert.ErrorContains(t, err, "'instance_type' of a PRODUCTION instance must be known at plan time")
+}
+
+func TestBigtablePlan_UnknownInstanceTypeOnDevelopment_Accepted(t *testing.T) {
+	diff, err := bigtablePlan(t, bigtablePlanState("DEVELOPMENT", "us-east1-b"), bigtablePlanConfig(cty.UnknownVal(cty.String), "SSD", "us-east1-b"))
+
+	if assert.NoError(t, err) {
+		assert.False(t, diff.RequiresNew())
+	}
+}
+
+func TestBigtablePlan_ZoneMovedInPlace_Rejected(t *testing.T) {
+	_, err := bigtablePlan(t, bigtablePlanState("PRODUCTION", "us-east1-b"), bigtablePlanConfig(cty.StringVal("PRODUCTION"), "SSD", "us-east1-c"))
+
+	assert.ErrorContains(t, err, "zone is immutable")
+}
+
+// The clusters in state belong to the instance being destroyed, so a rebuild may put
+// the new cluster anywhere.
+func TestBigtablePlan_ZoneMovedWithStorageTypeChange_Replaces(t *testing.T) {
+	diff, err := bigtablePlan(t, bigtablePlanState("PRODUCTION", "us-east1-b"), bigtablePlanConfig(cty.StringVal("PRODUCTION"), "HDD", "us-east1-c"))
+
+	if assert.NoError(t, err) {
+		assert.True(t, diff.Attributes["storage_type"].RequiresNew)
+	}
+}
+
+func TestBigtablePlan_ZoneMovedWithInstanceTypeDowngrade_Replaces(t *testing.T) {
+	diff, err := bigtablePlan(t, bigtablePlanState("PRODUCTION", "us-east1-b"), bigtablePlanConfig(cty.StringVal("DEVELOPMENT"), "SSD", "us-east1-c"))
+
+	if assert.NoError(t, err) {
+		assert.True(t, diff.Attributes["instance_type"].RequiresNew)
+	}
 }
 
 func TestBigtableClusterID_Validated(t *testing.T) {

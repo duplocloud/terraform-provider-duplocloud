@@ -574,7 +574,20 @@ func customizeGcpBigtableInstanceDiff(ctx context.Context, diff *schema.Resource
 			}
 		}
 	}
-	return validateBigtableClusters(ctx, diff, m)
+	return validateBigtableClusters(diff, bigtableInstanceReplaced(diff))
+}
+
+// bigtableInstanceReplaced reports whether the plan replaces the instance rather than
+// updating it: a change to a ForceNew attribute, or an instance_type downgrade, which
+// customizeGcpBigtableInstanceDiff marks ForceNew itself.
+func bigtableInstanceReplaced(diff *schema.ResourceDiff) bool {
+	for key, s := range gcpBigtableInstanceSchema() {
+		if s.ForceNew && diff.HasChange(key) {
+			return true
+		}
+	}
+	o, n := diff.GetChange("instance_type")
+	return bigtableInstanceTypeChangeNeedsRecreate(o.(string), n.(string))
 }
 
 // bigtableUnknownInstanceTypeError rejects a plan whose instance_type is not known yet
@@ -597,7 +610,9 @@ func bigtableInstanceTypeChangeNeedsRecreate(old, new string) bool {
 
 // validateBigtableClusters validates the cluster blocks at plan time. The
 // checks themselves live in pure helpers so that they can be unit tested.
-func validateBigtableClusters(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
+// While the instance is being replaced, the clusters in state belong to the
+// instance being destroyed, so the in-place transition check does not apply.
+func validateBigtableClusters(diff *schema.ResourceDiff, replacing bool) error {
 	oldRaw, _ := diff.GetChange("cluster")
 	newClusters := diff.Get("cluster").([]interface{})
 
@@ -609,6 +624,9 @@ func validateBigtableClusters(ctx context.Context, diff *schema.ResourceDiff, m 
 	}
 	if err := validateBigtableStorageTargets(newClusters, diff.Get("storage_type").(string)); err != nil {
 		return err
+	}
+	if replacing {
+		return nil
 	}
 	return validateBigtableClusterTransitions(oldRaw.([]interface{}), newClusters)
 }
