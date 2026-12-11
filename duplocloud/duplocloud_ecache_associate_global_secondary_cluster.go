@@ -82,23 +82,32 @@ func ecacheReplicationGroupSchema() map[string]*schema.Schema {
 		// Snapshot settings for the secondary cluster. The global-datastore member Get does not
 		// surface any of these three, so they are write-mostly: set on create, modifiable via the
 		// ModifyReplicationGroup passthrough, and intentionally NOT read back (Read leaves them as
-		// the last-applied config value, which keeps them from perpetually drifting).
+		// the last-applied config value, which keeps them from perpetually drifting). They are
+		// Optional+Computed (mirroring duplocloud_ecache_instance) so that dropping one from config
+		// retains the existing setting instead of sending a zero value that would disable it.
 		"snapshot_retention_limit": {
 			Description:  "Specify retention limit in days for the secondary cluster. Accepted values - 1-35.",
 			Type:         schema.TypeInt,
 			Optional:     true,
+			Computed:     true,
 			ValidateFunc: validation.IntBetween(1, 35),
 		},
 		"snapshot_window": {
 			Description:      "Specify snapshot window for the secondary cluster. The daily time range (in UTC) during which ElastiCache begins taking a daily snapshot of your node group (shard). Example: 05:00-09:00. If you do not specify this parameter, ElastiCache automatically chooses an appropriate time range.",
 			Type:             schema.TypeString,
 			Optional:         true,
+			Computed:         true,
 			ValidateDiagFunc: isValidSnapshotWindow(),
 		},
 		"preferred_maintenance_window": {
 			Description: "Specify the weekly time range (in UTC) during which system maintenance can occur for the secondary cluster. Example: sun:23:00-mon:01:30.",
 			Type:        schema.TypeString,
 			Optional:    true,
+			Computed:    true,
+			ValidateDiagFunc: validation.ToDiagFunc(validation.StringMatch(
+				regexp.MustCompile(`^(mon|tue|wed|thu|fri|sat|sun):([01]\d|2[0-3]):[0-5]\d-(mon|tue|wed|thu|fri|sat|sun):([01]\d|2[0-3]):[0-5]\d$`),
+				"must be in the format ddd:hh24:mi-ddd:hh24:mi (UTC), e.g. sun:23:00-mon:01:30",
+			)),
 		},
 	}
 }
@@ -183,9 +192,16 @@ func resourceDuploEcacheReplicationGroupUpdate(ctx context.Context, d *schema.Re
 	log.Printf("[TRACE] resourceDuploEcacheReplicationGroupUpdate(%s, %s): start", tenantID, name)
 
 	c := m.(*duplosdk.Client)
+	// These fields are write-mostly (Read never refreshes them). On SDKv2, an UpdateContext that
+	// returns an error still persists the planned new values to state, so a failed modify would
+	// leave state showing the un-applied values, the next plan would look clean, and the change
+	// would never retry. Partial mode makes the early error return persist the prior state instead,
+	// keeping the diff alive until the update actually succeeds.
+	d.Partial(true)
 	if diags := applyEcacheSecondarySnapshotSettings(ctx, c, d, true); diags != nil {
 		return diags
 	}
+	d.Partial(false)
 
 	diags := resourceDuploEcacheReplicationGroupRead(ctx, d, m)
 	log.Printf("[TRACE] resourceDuploEcacheReplicationGroupUpdate(%s, %s): end", tenantID, name)
@@ -229,6 +245,17 @@ func applyEcacheSecondarySnapshotSettings(ctx context.Context, c *duplosdk.Clien
 	if !changed {
 		return nil
 	}
+
+	// Honor the resource's configured timeout. The wait helpers use a fixed internal ceiling and
+	// WaitForStateContext stops at the earlier of that or the context deadline, and the CRUD ctx
+	// carries no deadline from d.Timeout on its own - so bind ctx here to make a configured
+	// create/update timeout actually take effect for the modify waits below.
+	timeoutKey := schema.TimeoutCreate
+	if onUpdate {
+		timeoutKey = schema.TimeoutUpdate
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.Timeout(timeoutKey))
+	defer cancel()
 
 	log.Printf("[DEBUG] applyEcacheSecondarySnapshotSettings(%s, %s): applying snapshot settings (onUpdate=%t)", secTenantID, name, onUpdate)
 	if cerr := c.EcacheInstanceModify(secTenantID, rq); cerr != nil {
