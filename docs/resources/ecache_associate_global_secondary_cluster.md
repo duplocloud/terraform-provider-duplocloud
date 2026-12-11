@@ -53,6 +53,10 @@ resource "duplocloud_ecache_associate_global_secondary_cluster" "rg" {
   secondary_kms_key      = "3425fe44-70ad-4eb0-b737-0655ff80d8ae"
   auth_token             = "qasxdqwdqadasdqxqwqwsxqswdsqxqwxqwxwqqw"
 
+  # Snapshot settings for the secondary cluster (configurable independently of the primary).
+  snapshot_retention_limit     = 7
+  snapshot_window              = "05:00-09:00"
+  preferred_maintenance_window = "sun:23:00-mon:01:30"
 }
 ```
 
@@ -72,7 +76,10 @@ resource "duplocloud_ecache_associate_global_secondary_cluster" "rg" {
 
 See AWS documentation for the [required format](https://docs.aws.amazon.com/AmazonElastiCache/latest/red-ug/auth.html) of this field.
 - `description` (String) The description for secondary cluster
+- `preferred_maintenance_window` (String) Specify the weekly time range (in UTC) during which system maintenance can occur for the secondary cluster. Example: sun:23:00-mon:01:30.
 - `secondary_kms_key` (String) Specify kms key for secondary cluster
+- `snapshot_retention_limit` (Number) Specify retention limit in days for the secondary cluster. Accepted values - 1-35.
+- `snapshot_window` (String) Specify snapshot window for the secondary cluster. The daily time range (in UTC) during which ElastiCache begins taking a daily snapshot of your node group (shard). Example: 05:00-09:00. If you do not specify this parameter, ElastiCache automatically chooses an appropriate time range.
 - `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
 
 ### Read-Only
@@ -88,6 +95,7 @@ Optional:
 
 - `create` (String)
 - `delete` (String)
+- `update` (String)
 
 ## Import
 
