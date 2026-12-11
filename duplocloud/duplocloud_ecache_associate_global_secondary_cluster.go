@@ -158,8 +158,10 @@ func isValidPreferredMaintenanceWindow() schema.SchemaValidateDiagFunc {
 
 		endpoints := strings.SplitN(v, "-", 2)
 		duration := minuteOfWeek(endpoints[1]) - minuteOfWeek(endpoints[0])
-		if duration <= 0 {
+		if duration < 0 {
 			// Window wraps across the week boundary (e.g. sun:23:00-mon:01:30).
+			// A zero-length window (duration == 0) is left as-is so it fails the
+			// 60-minute check below rather than being read as a full 7-day window.
 			duration += 7 * 24 * 60
 		}
 
