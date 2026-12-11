@@ -38,4 +38,8 @@ resource "duplocloud_ecache_associate_global_secondary_cluster" "rg" {
   secondary_kms_key      = "3425fe44-70ad-4eb0-b737-0655ff80d8ae"
   auth_token             = "qasxdqwdqadasdqxqwqwsxqswdsqxqwxqwxwqqw"
 
+  # Snapshot settings for the secondary cluster (configurable independently of the primary).
+  snapshot_retention_limit     = 7
+  snapshot_window              = "05:00-09:00"
+  preferred_maintenance_window = "sun:23:00-mon:01:30"
 }
