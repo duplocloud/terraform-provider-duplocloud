@@ -79,6 +79,27 @@ func ecacheReplicationGroupSchema() map[string]*schema.Schema {
 				validation.StringMatch(regexp.MustCompile(`^[a-zA-Z0-9!&#$<>^-]*$`), "Invalid AWS Elasticache Redis password"),
 			),
 		},
+		// Snapshot settings for the secondary cluster. The global-datastore member Get does not
+		// surface any of these three, so they are write-mostly: set on create, modifiable via the
+		// ModifyReplicationGroup passthrough, and intentionally NOT read back (Read leaves them as
+		// the last-applied config value, which keeps them from perpetually drifting).
+		"snapshot_retention_limit": {
+			Description:  "Specify retention limit in days for the secondary cluster. Accepted values - 1-35.",
+			Type:         schema.TypeInt,
+			Optional:     true,
+			ValidateFunc: validation.IntBetween(1, 35),
+		},
+		"snapshot_window": {
+			Description:      "Specify snapshot window for the secondary cluster. The daily time range (in UTC) during which ElastiCache begins taking a daily snapshot of your node group (shard). Example: 05:00-09:00. If you do not specify this parameter, ElastiCache automatically chooses an appropriate time range.",
+			Type:             schema.TypeString,
+			Optional:         true,
+			ValidateDiagFunc: isValidSnapshotWindow(),
+		},
+		"preferred_maintenance_window": {
+			Description: "Specify the weekly time range (in UTC) during which system maintenance can occur for the secondary cluster. Example: sun:23:00-mon:01:30.",
+			Type:        schema.TypeString,
+			Optional:    true,
+		},
 	}
 }
 
@@ -91,12 +112,14 @@ func resourceDuploEcacheReplicationGroup() *schema.Resource {
 
 		ReadContext:   resourceDuploEcacheReplicationGroupRead,
 		CreateContext: resourceDuploEcacheReplicationGroupCreate,
+		UpdateContext: resourceDuploEcacheReplicationGroupUpdate,
 		DeleteContext: resourceDuploEcacheReplicationGroupDelete,
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
 		},
 		Timeouts: &schema.ResourceTimeout{
 			Create: schema.DefaultTimeout(40 * time.Minute),
+			Update: schema.DefaultTimeout(40 * time.Minute),
 			Delete: schema.DefaultTimeout(15 * time.Minute),
 		},
 		Schema: ecacheReplicationGroupSchema(),
@@ -138,9 +161,87 @@ func resourceDuploEcacheReplicationGroupCreate(ctx context.Context, d *schema.Re
 	}
 	d.SetId(id)
 
+	// Apply any snapshot settings on the freshly associated secondary. These are not accepted by
+	// the associate API, so push them through the ModifyReplicationGroup passthrough once the
+	// secondary is available.
+	if diags := applyEcacheSecondarySnapshotSettings(ctx, c, d, false); diags != nil {
+		return diags
+	}
+
 	diags := resourceDuploEcacheReplicationGroupRead(ctx, d, m)
 	log.Printf("[TRACE] resourceDuploEcacheReplicationGroupCreate(%s, %s): end", tenantID, rp.GlobalReplicationGroup.GlobalReplicationGroupId)
 	return diags
+}
+
+// UPDATE resource
+//
+// The only mutable attributes on the secondary are its snapshot settings; everything else is
+// ForceNew. All three are routed through the ModifyReplicationGroup passthrough.
+func resourceDuploEcacheReplicationGroupUpdate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
+	tenantID := d.Get("tenant_id").(string)
+	name := d.Get("secondary_cluster_name").(string)
+	log.Printf("[TRACE] resourceDuploEcacheReplicationGroupUpdate(%s, %s): start", tenantID, name)
+
+	c := m.(*duplosdk.Client)
+	if diags := applyEcacheSecondarySnapshotSettings(ctx, c, d, true); diags != nil {
+		return diags
+	}
+
+	diags := resourceDuploEcacheReplicationGroupRead(ctx, d, m)
+	log.Printf("[TRACE] resourceDuploEcacheReplicationGroupUpdate(%s, %s): end", tenantID, name)
+	return diags
+}
+
+// applyEcacheSecondarySnapshotSettings pushes the secondary cluster's snapshot settings
+// (snapshot_retention_limit, snapshot_window, preferred_maintenance_window) through the AWS
+// ModifyReplicationGroup passthrough (POST v3/subscriptions/{id}/aws/ecache/modify), keyed on the
+// secondary's replication-group id ("duplo-"+secondary_cluster_name). The associate API does not
+// accept these fields and the global-datastore member Get does not return them, so they are
+// write-mostly: applied here on create and re-applied on update. When onUpdate is true only changed
+// fields are sent; on create every configured (non-empty) field is sent. The modify runs against
+// the secondary's own tenant/subscription. Returns nil when there is nothing to push.
+func applyEcacheSecondarySnapshotSettings(ctx context.Context, c *duplosdk.Client, d *schema.ResourceData, onUpdate bool) diag.Diagnostics {
+	secTenantID := d.Get("secondary_tenant_id").(string)
+	name := d.Get("secondary_cluster_name").(string)
+
+	rq := &duplosdk.DuploEcacheModifyRequest{
+		ReplicationGroupId: "duplo-" + name,
+		ApplyImmediately:   true,
+	}
+	changed := false
+
+	if (onUpdate && d.HasChange("snapshot_retention_limit")) || (!onUpdate && d.Get("snapshot_retention_limit").(int) > 0) {
+		v := d.Get("snapshot_retention_limit").(int)
+		rq.SnapshotRetentionLimit = &v
+		changed = true
+	}
+	if (onUpdate && d.HasChange("snapshot_window")) || (!onUpdate && d.Get("snapshot_window").(string) != "") {
+		v := d.Get("snapshot_window").(string)
+		rq.SnapshotWindow = &v
+		changed = true
+	}
+	if (onUpdate && d.HasChange("preferred_maintenance_window")) || (!onUpdate && d.Get("preferred_maintenance_window").(string) != "") {
+		v := d.Get("preferred_maintenance_window").(string)
+		rq.PreferredMaintenanceWindow = &v
+		changed = true
+	}
+
+	if !changed {
+		return nil
+	}
+
+	log.Printf("[DEBUG] applyEcacheSecondarySnapshotSettings(%s, %s): applying snapshot settings (onUpdate=%t)", secTenantID, name, onUpdate)
+	if cerr := c.EcacheInstanceModify(secTenantID, rq); cerr != nil {
+		return diag.Errorf("Error updating snapshot settings for ECache secondary cluster '%s': %s", name, cerr)
+	}
+
+	// The modify is asynchronous and transitions the instance out of "available"; wait for it to
+	// settle so a subsequent Read reflects a stable cluster.
+	_ = ecacheInstanceWaitUntilUnavailable(ctx, c, secTenantID, name, 150*time.Second)
+	if err := ecacheInstanceWaitUntilAvailable(ctx, c, secTenantID, name); err != nil {
+		return diag.Errorf("Error waiting for ECache secondary cluster '%s' to be available after snapshot settings update: %s", name, err)
+	}
+	return nil
 }
 
 // inheritPrimaryMultiAZ resolves the primary member of the given global datastore and
@@ -234,6 +335,10 @@ func resourceDuploEcacheReplicationGroupRead(ctx context.Context, d *schema.Reso
 	d.Set("secondary_tenant_id", secTenantId)
 	d.Set("secondary_kms_key", member.KmsKeyId)
 	d.Set("auth_token", member.AuthToken)
+	// snapshot_retention_limit, snapshot_window and preferred_maintenance_window are deliberately
+	// NOT set here: the global-datastore member Get does not surface them. Leaving them untouched
+	// keeps the last-applied config value in state (write-mostly), which avoids perpetual drift
+	// while still letting HasChange drive the Update path.
 	log.Printf("[TRACE] resourceDuploEcacheReplicationGroupRead(%s, %s): end", tenantID, name)
 	return nil
 }
