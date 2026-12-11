@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/duplocloud/terraform-provider-duplocloud/duplosdk"
 
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -100,15 +102,76 @@ func ecacheReplicationGroupSchema() map[string]*schema.Schema {
 			ValidateDiagFunc: isValidSnapshotWindow(),
 		},
 		"preferred_maintenance_window": {
-			Description: "Specify the weekly time range (in UTC) during which system maintenance can occur for the secondary cluster. Example: sun:23:00-mon:01:30.",
-			Type:        schema.TypeString,
-			Optional:    true,
-			Computed:    true,
-			ValidateDiagFunc: validation.ToDiagFunc(validation.StringMatch(
-				regexp.MustCompile(`^(mon|tue|wed|thu|fri|sat|sun):([01]\d|2[0-3]):[0-5]\d-(mon|tue|wed|thu|fri|sat|sun):([01]\d|2[0-3]):[0-5]\d$`),
-				"must be in the format ddd:hh24:mi-ddd:hh24:mi (UTC), e.g. sun:23:00-mon:01:30",
-			)),
+			Description:      "Specify the weekly time range (in UTC) during which system maintenance can occur for the secondary cluster. Example: sun:23:00-mon:01:30.",
+			Type:             schema.TypeString,
+			Optional:         true,
+			Computed:         true,
+			ValidateDiagFunc: isValidPreferredMaintenanceWindow(),
 		},
+	}
+}
+
+// isValidPreferredMaintenanceWindow validates a weekly maintenance window of the form
+// "ddd:hh24:mi-ddd:hh24:mi" (UTC). AWS ElastiCache requires the window to span at least
+// 60 minutes, so - like isValidSnapshotWindow does for snapshot_window - this rejects any
+// window shorter than one hour, accounting for windows that wrap across day boundaries
+// (e.g. sun:23:00-mon:01:30).
+func isValidPreferredMaintenanceWindow() schema.SchemaValidateDiagFunc {
+	format := regexp.MustCompile(`^(mon|tue|wed|thu|fri|sat|sun):([01]\d|2[0-3]):[0-5]\d-(mon|tue|wed|thu|fri|sat|sun):([01]\d|2[0-3]):[0-5]\d$`)
+	days := map[string]int{"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+
+	// minuteOfWeek converts a "ddd:hh24:mi" point to its absolute minute within the week.
+	// The regex has already validated that the hour and minute fields are numeric.
+	minuteOfWeek := func(point string) int {
+		parts := strings.Split(point, ":")
+		hh, _ := strconv.Atoi(parts[1])
+		mi, _ := strconv.Atoi(parts[2])
+		return days[parts[0]]*24*60 + hh*60 + mi
+	}
+
+	return func(i interface{}, path cty.Path) diag.Diagnostics {
+		if i == nil {
+			return nil
+		}
+
+		var diags diag.Diagnostics
+		v, ok := i.(string)
+		if !ok {
+			return append(diags, diag.Diagnostic{
+				Severity: diag.Error,
+				Summary:  "Invalid input type for 'preferred_maintenance_window'. Expected a string.",
+				Detail:   "The 'preferred_maintenance_window' value must be a string formatted as 'ddd:hh24:mi-ddd:hh24:mi'.",
+			})
+		}
+
+		if v == "" {
+			return nil
+		}
+
+		if !format.MatchString(v) {
+			return append(diags, diag.Diagnostic{
+				Severity: diag.Error,
+				Summary:  "Invalid 'preferred_maintenance_window' format.",
+				Detail:   fmt.Sprintf("The value '%s' must be in the format 'ddd:hh24:mi-ddd:hh24:mi' (UTC), e.g. 'sun:23:00-mon:01:30'.", v),
+			})
+		}
+
+		endpoints := strings.SplitN(v, "-", 2)
+		duration := minuteOfWeek(endpoints[1]) - minuteOfWeek(endpoints[0])
+		if duration <= 0 {
+			// Window wraps across the week boundary (e.g. sun:23:00-mon:01:30).
+			duration += 7 * 24 * 60
+		}
+
+		if duration < 60 {
+			return append(diags, diag.Diagnostic{
+				Severity: diag.Error,
+				Summary:  "Insufficient time window in 'preferred_maintenance_window'.",
+				Detail:   fmt.Sprintf("The window between the start ('%s') and end ('%s') must be at least 60 minutes. For example, 'sun:23:00-mon:00:00' is valid, but 'sun:23:00-sun:23:30' is not.", endpoints[0], endpoints[1]),
+			})
+		}
+
+		return nil
 	}
 }
 
@@ -245,17 +308,6 @@ func applyEcacheSecondarySnapshotSettings(ctx context.Context, c *duplosdk.Clien
 	if !changed {
 		return nil
 	}
-
-	// Honor the resource's configured timeout. The wait helpers use a fixed internal ceiling and
-	// WaitForStateContext stops at the earlier of that or the context deadline, and the CRUD ctx
-	// carries no deadline from d.Timeout on its own - so bind ctx here to make a configured
-	// create/update timeout actually take effect for the modify waits below.
-	timeoutKey := schema.TimeoutCreate
-	if onUpdate {
-		timeoutKey = schema.TimeoutUpdate
-	}
-	ctx, cancel := context.WithTimeout(ctx, d.Timeout(timeoutKey))
-	defer cancel()
 
 	log.Printf("[DEBUG] applyEcacheSecondarySnapshotSettings(%s, %s): applying snapshot settings (onUpdate=%t)", secTenantID, name, onUpdate)
 	if cerr := c.EcacheInstanceModify(secTenantID, rq); cerr != nil {
