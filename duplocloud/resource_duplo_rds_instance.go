@@ -165,10 +165,11 @@ func rdsInstanceSchema() map[string]*schema.Schema {
 			//DiffSuppressFunc: diffSuppressWhenNotCreating,
 		},
 		"store_details_in_secret_manager": {
-			Description: "Whether or not to store RDS details in the AWS secrets manager.",
-			Type:        schema.TypeBool,
-			Optional:    true,
-			ForceNew:    true,
+			Description: "Whether or not to store RDS details in the AWS secrets manager. " +
+				"Can be toggled in-place: changing it re-applies the master password and moves the " +
+				"credentials into (or out of) AWS Secrets Manager accordingly.",
+			Type:     schema.TypeBool,
+			Optional: true,
 		},
 		"size": {
 			Description: "The instance type of the RDS instance.\n" +
@@ -660,17 +661,26 @@ func resourceDuploRdsInstanceUpdate(ctx context.Context, d *schema.ResourceData,
 
 		}
 	}
-	// Request the password change in Duplo
-	if d.HasChange("master_password") {
+	// Request the password / secret-manager change in Duplo.
+	//
+	// The backend's changePassword endpoint both resets the master password and
+	// persists store_details_in_secret_manager (via StorePassword): it stores the
+	// credentials in AWS Secrets Manager when StorePassword is true and records the
+	// flag on the instance. A change to either field is therefore applied through the
+	// same call, and StorePassword carries the user's store_details_in_secret_manager
+	// value rather than an unconditional true.
+	if d.HasChange("master_password") || d.HasChange("store_details_in_secret_manager") {
 		snapshotId, hasSnapshot := d.GetOk("snapshot_id")
 		masterPassword := d.Get("master_password").(string)
+		storeDetailsInSecretManager := d.Get("store_details_in_secret_manager").(bool)
 
-		// Condition to check snapshot_id and password.
-		if !(hasSnapshot && snapshotId.(string) != "" && masterPassword == "donotuse") {
+		// A password is required to drive this endpoint; skip the snapshot sentinel
+		// ("donotuse") and any case where no password is available.
+		if masterPassword != "" && !(hasSnapshot && snapshotId.(string) != "" && masterPassword == "donotuse") {
 			err = c.RdsInstanceChangePassword(tenantID, duplosdk.DuploRdsInstancePasswordChange{
 				Identifier:     d.Get("identifier").(string),
 				MasterPassword: masterPassword,
-				StorePassword:  true,
+				StorePassword:  storeDetailsInSecretManager,
 			})
 			if err != nil {
 				return diag.FromErr(err)
