@@ -403,7 +403,7 @@ func resourceDuploRdsInstance() *schema.Resource {
 			Delete: schema.DefaultTimeout(70 * time.Minute),
 		},
 		Schema:        rdsInstanceSchema(),
-		CustomizeDiff: customdiff.All(validateRDSParameters, validateRDSGroupParameters),
+		CustomizeDiff: customdiff.All(validateRDSParameters, validateRDSGroupParameters, validateStoreDetailsInSecretManager),
 	}
 }
 
@@ -1509,6 +1509,29 @@ func rdsInstanceSyncParameterGroup(ctx context.Context, c *duplosdk.Client, id s
 	log.Printf("[DEBUG] RdsInstanceWaitUntilUnavailable (%s)", id)
 	_, err := stateConf.WaitForStateContext(ctx)
 	return err
+}
+
+// validateStoreDetailsInSecretManager blocks, at plan time, turning
+// store_details_in_secret_manager off on an existing instance. The backend can
+// move credentials into AWS Secrets Manager (false -> true) but has no endpoint
+// to move them back out, so a true -> false change would never converge and the
+// plan would re-appear on every apply. Fail fast instead of producing a
+// perpetual diff.
+func validateStoreDetailsInSecretManager(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
+	// Only applies to an existing resource; a brand-new instance has no id yet.
+	if diff.Id() == "" {
+		return nil
+	}
+	if !diff.HasChange("store_details_in_secret_manager") {
+		return nil
+	}
+	old, new := diff.GetChange("store_details_in_secret_manager")
+	if old.(bool) && !new.(bool) {
+		return fmt.Errorf("store_details_in_secret_manager cannot be changed from true to false: " +
+			"DuploCloud can store the RDS credentials in AWS Secrets Manager but cannot remove them once stored. " +
+			"Keep store_details_in_secret_manager = true, or destroy and recreate the instance without it")
+	}
+	return nil
 }
 
 func validateRDSGroupParameters(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
