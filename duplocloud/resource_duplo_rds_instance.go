@@ -166,8 +166,9 @@ func rdsInstanceSchema() map[string]*schema.Schema {
 		},
 		"store_details_in_secret_manager": {
 			Description: "Whether or not to store RDS details in the AWS secrets manager. " +
-				"Can be toggled in-place: changing it re-applies the master password and moves the " +
-				"credentials into (or out of) AWS Secrets Manager accordingly.",
+				"Can be enabled in-place on an existing instance: setting it re-applies the master " +
+				"password and moves the credentials into AWS Secrets Manager. It cannot be turned " +
+				"off once set; DuploCloud cannot remove the credentials from Secrets Manager.",
 			Type:     schema.TypeBool,
 			Optional: true,
 		},
@@ -670,13 +671,16 @@ func resourceDuploRdsInstanceUpdate(ctx context.Context, d *schema.ResourceData,
 	// same call, and StorePassword carries the user's store_details_in_secret_manager
 	// value rather than an unconditional true.
 	if d.HasChange("master_password") || d.HasChange("store_details_in_secret_manager") {
-		snapshotId, hasSnapshot := d.GetOk("snapshot_id")
+		snapshotID := d.Get("snapshot_id").(string)
 		masterPassword := d.Get("master_password").(string)
 		storeDetailsInSecretManager := d.Get("store_details_in_secret_manager").(bool)
 
-		// A password is required to drive this endpoint; skip the snapshot sentinel
-		// ("donotuse") and any case where no password is available.
-		if masterPassword != "" && !(hasSnapshot && snapshotId.(string) != "" && masterPassword == "donotuse") {
+		// A password is required to drive this endpoint; it is unusable when unset
+		// or when it is the placeholder supplied for a snapshot restore. A
+		// store_details_in_secret_manager change that reaches this point with no
+		// usable password should already have been rejected at plan time by
+		// validateStoreDetailsInSecretManager; log a diagnostic as a backstop.
+		if masterPasswordIsUsable(masterPassword, snapshotID) {
 			err = c.RdsInstanceChangePassword(tenantID, duplosdk.DuploRdsInstancePasswordChange{
 				Identifier:     d.Get("identifier").(string),
 				MasterPassword: masterPassword,
@@ -685,6 +689,8 @@ func resourceDuploRdsInstanceUpdate(ctx context.Context, d *schema.ResourceData,
 			if err != nil {
 				return diag.FromErr(err)
 			}
+		} else if d.HasChange("store_details_in_secret_manager") {
+			log.Printf("[WARN] resourceDuploRdsInstanceUpdate: store_details_in_secret_manager changed for %s but no usable master_password is available; skipping changePassword so the flag was not persisted (plan-time validation should have blocked this)", id)
 		}
 	}
 
@@ -1511,12 +1517,21 @@ func rdsInstanceSyncParameterGroup(ctx context.Context, c *duplosdk.Client, id s
 	return err
 }
 
-// validateStoreDetailsInSecretManager blocks, at plan time, turning
-// store_details_in_secret_manager off on an existing instance. The backend can
-// move credentials into AWS Secrets Manager (false -> true) but has no endpoint
-// to move them back out, so a true -> false change would never converge and the
-// plan would re-appear on every apply. Fail fast instead of producing a
-// perpetual diff.
+// validateStoreDetailsInSecretManager validates, at plan time, a change to
+// store_details_in_secret_manager on an existing instance so that a change which
+// the backend cannot honour is rejected up front instead of silently succeeding
+// and re-appearing on every apply.
+//
+// Two cases are rejected:
+//  1. true -> false: the backend can move credentials into AWS Secrets Manager
+//     but has no endpoint to move them back out, so the change never converges.
+//  2. a change that must be persisted while no usable master password is
+//     available: the flag is persisted only through the changePassword endpoint,
+//     which requires a password. Without one the change cannot reach the backend.
+//
+// The validation runs only when the field is explicitly set in configuration, so
+// an instance whose config omits the field (and whose backend value differs) is
+// not newly rejected on provider upgrade.
 func validateStoreDetailsInSecretManager(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
 	// Only applies to an existing resource; a brand-new instance has no id yet.
 	if diff.Id() == "" {
@@ -1525,13 +1540,41 @@ func validateStoreDetailsInSecretManager(ctx context.Context, diff *schema.Resou
 	if !diff.HasChange("store_details_in_secret_manager") {
 		return nil
 	}
+
+	// Skip when the field is not set in configuration: the diff is then only the
+	// zero value against the backend state, not a change the user asked for.
+	raw := diff.GetRawConfig()
+	if raw.IsNull() {
+		return nil
+	}
+	if attr := raw.GetAttr("store_details_in_secret_manager"); attr.IsNull() {
+		return nil
+	}
+
 	old, new := diff.GetChange("store_details_in_secret_manager")
 	if old.(bool) && !new.(bool) {
 		return fmt.Errorf("store_details_in_secret_manager cannot be changed from true to false: " +
 			"DuploCloud can store the RDS credentials in AWS Secrets Manager but cannot remove them once stored. " +
 			"Keep store_details_in_secret_manager = true, or destroy and recreate the instance without it")
 	}
+
+	// Persisting the flag requires a usable master password. Mirror the apply-time
+	// guard: a password is unusable when it is unset, or when it is the placeholder
+	// supplied for a snapshot restore.
+	if !masterPasswordIsUsable(diff.Get("master_password").(string), diff.Get("snapshot_id").(string)) {
+		return fmt.Errorf("store_details_in_secret_manager requires a master_password. " +
+			"Set master_password to the database's master password so DuploCloud can store the credentials in AWS Secrets Manager. " +
+			"For a snapshot-restored instance, use the original source database's password")
+	}
 	return nil
+}
+
+// masterPasswordIsUsable reports whether a master password can drive the
+// changePassword endpoint. It is unusable when unset, or when it is the
+// placeholder value supplied for a snapshot restore (the real credentials then
+// come from the snapshot, so applying the placeholder would be wrong).
+func masterPasswordIsUsable(masterPassword, snapshotID string) bool {
+	return masterPassword != "" && !(snapshotID != "" && masterPassword == "donotuse")
 }
 
 func validateRDSGroupParameters(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
