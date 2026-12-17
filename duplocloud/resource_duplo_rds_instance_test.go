@@ -5,7 +5,55 @@ import (
 	"testing"
 
 	"github.com/duplocloud/terraform-provider-duplocloud/duplosdk"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
+
+// Duplo can be configured to keep the RDS master password only in AWS Secrets Manager, in which case the
+// API returns it empty. rdsInstanceToState must then leave master_password out of the map entirely rather
+// than writing "": keys absent from the map are never passed to d.Set, so state keeps the real password and
+// plan stays clean. Setting it unconditionally would clear state and show a diff on every plan.
+func TestRdsInstanceToState_MasterPassword(t *testing.T) {
+	cases := []struct {
+		name          string
+		given         string
+		expectPresent bool
+	}{
+		{
+			name:          "empty password is omitted so existing state survives",
+			given:         "",
+			expectPresent: false,
+		},
+		{
+			name:          "a real password is written through",
+			given:         "s3cret-passw0rd",
+			expectPresent: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := schema.TestResourceDataRaw(t, rdsInstanceSchema(), map[string]interface{}{})
+
+			jo := rdsInstanceToState(&duplosdk.DuploRdsInstance{
+				TenantID:       "tenant-1",
+				Name:           "db1",
+				Identifier:     "duplodb1",
+				MasterUsername: "duploadmin",
+				MasterPassword: tc.given,
+			}, d)
+
+			got, present := jo["master_password"]
+
+			if present != tc.expectPresent {
+				t.Fatalf("master_password present = %v, want %v", present, tc.expectPresent)
+			}
+
+			if tc.expectPresent && got != tc.given {
+				t.Fatalf("master_password = %q, want %q", got, tc.given)
+			}
+		})
+	}
+}
 
 func TestExpandV2ScalingConfiguration(t *testing.T) {
 	cases := []struct {
