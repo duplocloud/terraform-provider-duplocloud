@@ -44,7 +44,7 @@ jobs:
           git config --global user.name $git_user &&
           git config --global user.email $git_email
       - name: Start gitflow hotfix
-        uses: duplocloud/ghactions-start-gitflow-release@master
+        uses: duplocloud/ghactions-start-gitflow-release@6751908413f20fa40e2fab2f8df86523e45a64a5 # v0.5.0
         with:
           github_token: ${{ secrets.DUPLO_GITHUB_TOKEN }}
           version: "${{ steps.version.outputs.hotfix }}"
