@@ -211,6 +211,7 @@ func ecsServiceSchema() map[string]*schema.Schema {
 						Computed:     true,
 						ValidateFunc: validation.IntBetween(60, 6000),
 					},
+					"ssl_policy": awsLbSslPolicySchema(),
 					"webaclid": {
 						Description: "The ARN of a web application firewall to associate this load balancer.",
 						Type:        schema.TypeString,
@@ -420,8 +421,13 @@ func resourceDuploEcsService() *schema.Resource {
 			Update: schema.DefaultTimeout(15 * time.Minute),
 			Delete: schema.DefaultTimeout(15 * time.Minute),
 		},
-		Schema: ecsServiceSchema(),
+		Schema:        ecsServiceSchema(),
+		CustomizeDiff: validateEcsServiceParameters,
 	}
+}
+
+func validateEcsServiceParameters(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
+	return validateRawLbConfigSslPolicies(diff.GetRawConfig(), "load_balancer")
 }
 
 // READ resource
@@ -704,6 +710,7 @@ func ecsLoadBalancersToState(name string, lbcs *[]duplosdk.DuploEcsServiceLbConf
 		jo["certificate_arn"] = lbc.CertificateArn
 		jo["index"] = lbc.LbIndex
 		jo["tcp_idle_timeout_seconds"] = lbc.TcpIdleTimeoutSeconds
+		jo["ssl_policy"] = lbc.SslPolicy
 		hcConfig := ecsLoadBalancersHealthCheckConfigToState(lbc.HealthCheckConfig)
 		if hcConfig != nil {
 			jo["health_check_config"] = []interface{}{hcConfig}
@@ -800,6 +807,7 @@ func ecsLoadBalancerFromState(d *schema.ResourceData, lb map[string]interface{})
 		TgCount:                   lb["target_group_count"].(int),
 		IdleTimeout:               lb["idle_timeout"].(int),
 		TcpIdleTimeoutSeconds:     lb["tcp_idle_timeout_seconds"].(int),
+		SslPolicy:                 lb["ssl_policy"].(string),
 	}
 
 	if lb["health_check_config"] != nil {

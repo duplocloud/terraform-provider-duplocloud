@@ -1,0 +1,139 @@
+package duplocloud
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/hashicorp/go-cty/cty"
+	"github.com/stretchr/testify/assert"
+)
+
+const testCertArn = "arn:aws:acm:us-west-2:123456789012:certificate/abc"
+
+func TestValidateAwsLbSslPolicyName(t *testing.T) {
+	validate := validateAwsLbSslPolicyName()
+	cases := []struct {
+		name    string
+		value   string
+		wantErr bool
+	}{
+		{"aws policy", "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09", false},
+		{"fips policy", "ELBSecurityPolicy-TLS13-1-2-FIPS-2023-04", false},
+		{"empty", "", true},
+		{"space", "ELBSecurityPolicy TLS13", true},
+		{"underscore", "ELBSecurityPolicy_TLS13", true},
+		{"max length", strings.Repeat("a", 128), false},
+		{"too long", strings.Repeat("a", 129), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			diags := validate(tc.value, cty.GetAttrPath("ssl_policy"))
+			assert.Equal(t, tc.wantErr, diags.HasError())
+		})
+	}
+}
+
+func TestAwsLbConfigSslPolicyError(t *testing.T) {
+	cases := []struct {
+		name     string
+		lbType   int
+		protocol string
+		cert     string
+		wantErr  string
+	}{
+		{"alb with cert", lbTypeALB, "HTTP", testCertArn, ""},
+		{"alb without cert", lbTypeALB, "HTTPS", "", "requires certificate_arn"},
+		{"nlb tls with cert", lbTypeNLB, "TLS", testCertArn, ""},
+		{"nlb tcp lowercase with cert", lbTypeNLB, "tcp", testCertArn, ""},
+		{"nlb udp with cert", lbTypeNLB, "UDP", testCertArn, "requires protocol TCP or TLS"},
+		{"nlb without cert", lbTypeNLB, "TLS", "", "requires certificate_arn"},
+		{"classic elb", 0, "HTTPS", testCertArn, "supported only for ALB"},
+		{"target group only", 7, "HTTPS", testCertArn, "supported only for ALB"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := awsLbConfigSslPolicyError(tc.lbType, tc.protocol, tc.cert)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+func lbBlock(sslPolicy, certArn cty.Value, lbType int, protocol string) cty.Value {
+	return cty.ObjectVal(map[string]cty.Value{
+		"ssl_policy":      sslPolicy,
+		"lb_type":         cty.NumberIntVal(int64(lbType)),
+		"protocol":        cty.StringVal(protocol),
+		"certificate_arn": certArn,
+	})
+}
+
+func lbRawConfig(blocks ...cty.Value) cty.Value {
+	return cty.ObjectVal(map[string]cty.Value{"lbconfigs": cty.ListVal(blocks)})
+}
+
+func TestValidateRawLbConfigSslPolicies(t *testing.T) {
+	policy := cty.StringVal("ELBSecurityPolicy-TLS13-1-2-2021-06")
+	cert := cty.StringVal(testCertArn)
+	noPolicy := cty.NullVal(cty.String)
+	noCert := cty.NullVal(cty.String)
+
+	cases := []struct {
+		name    string
+		raw     cty.Value
+		wantErr string
+	}{
+		{"alb with policy and cert", lbRawConfig(lbBlock(policy, cert, lbTypeALB, "HTTP")), ""},
+		{"policy omitted is never checked", lbRawConfig(lbBlock(noPolicy, noCert, 0, "HTTP")), ""},
+		{"alb policy without cert", lbRawConfig(lbBlock(policy, noCert, lbTypeALB, "HTTP")), "lbconfigs.0: ssl_policy requires certificate_arn"},
+		{"second block is reported", lbRawConfig(
+			lbBlock(noPolicy, noCert, lbTypeALB, "HTTP"),
+			lbBlock(policy, cert, lbTypeNLB, "UDP"),
+		), "lbconfigs.1: ssl_policy on an NLB"},
+		{"unknown cert is skipped", lbRawConfig(lbBlock(policy, cty.UnknownVal(cty.String), lbTypeALB, "HTTP")), ""},
+		{"unknown policy is skipped", lbRawConfig(lbBlock(cty.UnknownVal(cty.String), noCert, 0, "HTTP")), ""},
+		{"unknown list is skipped", cty.ObjectVal(map[string]cty.Value{
+			"lbconfigs": cty.UnknownVal(cty.List(cty.Object(map[string]cty.Type{"ssl_policy": cty.String}))),
+		}), ""},
+		{"null config", cty.NullVal(cty.Object(map[string]cty.Type{"lbconfigs": cty.List(cty.String)})), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateRawLbConfigSslPolicies(tc.raw, "lbconfigs")
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestValidateRawListenerSslPolicy(t *testing.T) {
+	listener := func(sslPolicy, protocol cty.Value) cty.Value {
+		return cty.ObjectVal(map[string]cty.Value{"ssl_policy": sslPolicy, "protocol": protocol})
+	}
+	policy := cty.StringVal("ELBSecurityPolicy-TLS13-1-2-2021-06")
+
+	cases := []struct {
+		name    string
+		raw     cty.Value
+		wantErr bool
+	}{
+		{"https", listener(policy, cty.StringVal("HTTPS")), false},
+		{"tls lowercase", listener(policy, cty.StringVal("tls")), false},
+		{"http", listener(policy, cty.StringVal("HTTP")), true},
+		{"tcp", listener(policy, cty.StringVal("TCP")), true},
+		{"no policy on http", listener(cty.NullVal(cty.String), cty.StringVal("HTTP")), false},
+		{"unknown protocol", listener(policy, cty.UnknownVal(cty.String)), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateRawListenerSslPolicy(tc.raw)
+			assert.Equal(t, tc.wantErr, err != nil, "err = %v", err)
+		})
+	}
+}

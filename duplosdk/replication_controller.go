@@ -114,6 +114,9 @@ type DuploLbConfiguration struct {
 	GcpSettings       *DuploLbGCPSettings `json:"GcpSettings"`
 	EIPAllocationIds  []string            `json:"EIPAllocationIds,omitempty"`
 	UseEIPFromPool    bool                `json:"UseEIPFromPool"`
+
+	// AWS ELB security policy for the HTTPS (ALB) or TLS (NLB) listener; empty keeps the stored value.
+	SslPolicy string `json:"SslPolicy,omitempty"`
 }
 
 type DuploLbGCPSettings struct {
