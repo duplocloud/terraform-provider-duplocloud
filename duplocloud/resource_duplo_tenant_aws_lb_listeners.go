@@ -184,11 +184,11 @@ func awsLoadBalancerListenerSchema() map[string]*schema.Schema {
 		"ssl_policy": {
 			Description: "The AWS ELB security policy for an HTTPS or TLS listener, for example `ELBSecurityPolicy-TLS13-1-2-2021-06`. " +
 				"When unset, the listener uses the DuploCloud default policy. Changing this value replaces the listener.",
-			Type:         schema.TypeString,
-			Optional:     true,
-			Computed:     true,
-			ForceNew:     true,
-			ValidateFunc: validateAwsLbSslPolicyName(),
+			Type:             schema.TypeString,
+			Optional:         true,
+			Computed:         true,
+			ForceNew:         true,
+			ValidateDiagFunc: validateAwsLbSslPolicyName(),
 		},
 	}
 

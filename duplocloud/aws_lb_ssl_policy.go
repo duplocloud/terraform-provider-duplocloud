@@ -26,16 +26,16 @@ func awsLbSslPolicySchema() *schema.Schema {
 			"Applies only to an ALB (`lb_type = 1`) with `certificate_arn` set, or an NLB (`lb_type = 6`) with `certificate_arn` set and protocol `TCP` or `TLS`. " +
 			"When unset, the listener uses the DuploCloud default policy. Once set, the policy can be changed to another policy but not cleared; " +
 			"removing it from the configuration keeps the current policy.",
-		Type:         schema.TypeString,
-		Optional:     true,
-		Computed:     true,
-		ValidateFunc: validateAwsLbSslPolicyName(),
+		Type:             schema.TypeString,
+		Optional:         true,
+		Computed:         true,
+		ValidateDiagFunc: validateAwsLbSslPolicyName(),
 	}
 }
 
-func validateAwsLbSslPolicyName() schema.SchemaValidateFunc {
-	return validation.StringMatch(awsLbSslPolicyNameRegex,
-		"must be an AWS ELB security policy name (letters, digits and '-', at most 128 characters)")
+func validateAwsLbSslPolicyName() schema.SchemaValidateDiagFunc {
+	return validation.ToDiagFunc(validation.StringMatch(awsLbSslPolicyNameRegex,
+		"must be an AWS ELB security policy name (letters, digits and '-', at most 128 characters)"))
 }
 
 // awsLbConfigSslPolicyError returns why an LB configuration cannot carry an ssl_policy, or nil when it can.

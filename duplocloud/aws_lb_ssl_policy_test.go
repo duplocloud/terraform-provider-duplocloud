@@ -27,8 +27,8 @@ func TestValidateAwsLbSslPolicyName(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, errs := validate(tc.value, "ssl_policy")
-			assert.Equal(t, tc.wantErr, len(errs) > 0)
+			diags := validate(tc.value, cty.GetAttrPath("ssl_policy"))
+			assert.Equal(t, tc.wantErr, diags.HasError())
 		})
 	}
 }
