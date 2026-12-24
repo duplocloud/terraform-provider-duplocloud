@@ -81,6 +81,7 @@ Read-Only:
 - `replication_controller_name` (String)
 - `set_ingress_health_check` (Boolean)
 - `skip_http_to_https` (Boolean)
+- `ssl_policy` (String)
 - `target_group_arn` (String)
 
 <a id="nestedobjatt--services--lbconfigs--extra_selector_label"></a>

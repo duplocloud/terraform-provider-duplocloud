@@ -23,6 +23,7 @@ type DuploEcsServiceLbConfig struct {
 	LbIndex                   int                                 `json:"LbIndex"`
 	IdleTimeout               int                                 `json:"IdleTimeout,omitempty"`
 	TcpIdleTimeoutSeconds     int                                 `json:"TcpIdleTimeoutSeconds,omitempty"`
+	SslPolicy                 string                              `json:"SslPolicy,omitempty"`
 }
 
 type DuploEcsServiceLbHealthCheckConfig struct {

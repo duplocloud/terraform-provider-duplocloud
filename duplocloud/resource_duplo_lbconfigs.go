@@ -177,6 +177,7 @@ func duploLbConfigSchema() map[string]*schema.Schema {
 			Optional:    true,
 			Computed:    true,
 		},
+		"ssl_policy": awsLbSslPolicySchema(),
 		"health_check": {
 			Description: "Health Check configuration block.",
 			Type:        schema.TypeList,
@@ -471,6 +472,7 @@ func resourceDuploServiceLBConfigsCreateOrUpdate(ctx context.Context, d *schema.
 					SetIngressHealthCheck:     lbc["set_ingress_health_check"].(bool),
 					ExtraSelectorLabels:       keyValueFromStateList("extra_selector_label", lbc),
 					SkipHttpToHttps:           lbc["skip_http_to_https"].(bool),
+					SslPolicy:                 lbc["ssl_policy"].(string),
 				}
 				// Build GCP settings if any GCP-specific attributes are set
 				gcpSettings := &duplosdk.DuploLbGCPSettings{}
@@ -722,6 +724,7 @@ func flattenDuploServiceLbConfiguration(lb *duplosdk.DuploLbConfiguration) map[s
 		"allow_global_access":         lb.AllowGlobalAccess,
 		"skip_http_to_https":          lb.SkipHttpToHttps,
 		"backend_protocol_version":    strings.ToUpper(lb.BeProtocolVersion),
+		"ssl_policy":                  lb.SslPolicy,
 	}
 
 	if lb.GcpSettings != nil {
@@ -774,6 +777,9 @@ func flattenDuploServiceLbConfiguration(lb *duplosdk.DuploLbConfiguration) map[s
 }
 
 func validateLBConfigParameters(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
+	if err := validateRawLbConfigSslPolicies(diff.GetRawConfig(), "lbconfigs"); err != nil {
+		return err
+	}
 	lbconfs := diff.Get("lbconfigs").([]interface{})
 	for _, lb := range lbconfs {
 		m := lb.(map[string]interface{})

@@ -212,6 +212,7 @@ type DuploAwsLbListenerCreate struct {
 	Certificates   []DuploAwsLbListenerCertificate  `json:"Certificates"`
 	Port           int                              `json:"Port"`
 	Protocol       string                           `json:"Protocol,omitempty"`
+	SslPolicy      string                           `json:"SslPolicy,omitempty"`
 	DefaultActions []DuploAwsLbListenerActionCreate `json:"DefaultActions"`
 }
 

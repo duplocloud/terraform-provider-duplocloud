@@ -65,6 +65,7 @@ resource "duplocloud_duplo_service_lbconfigs" "myservice2" {
     port                     = "80"
     protocol                 = "HTTPS"
     certificate_arn          = "certificate:arn"
+    ssl_policy               = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09" # optional, requires certificate_arn
     backend_protocol_version = "HTTP2"
     health_check {
       healthy_threshold   = 4
@@ -192,6 +193,7 @@ Note: This field can only be set for non internal lbtype NLB(6)
 - `is_native` (Boolean) Set to true if the service for which the load balancer is being created is hosted on a docker native host, which is managed directly by DuploCloud, or false if the service is hosted on a cloud-provided platform like EKS, AKS, GKE, ECS, etc. The `duplocloud_native_hosts` data source lists the native hosts in a DuploCloud Tenant
 - `set_ingress_health_check` (Boolean) Only for K8S services or load balancers in Kubernetes.  Set to `true` to set health check annotations for ingress.
 - `skip_http_to_https` (Boolean) Skip http to https.
+- `ssl_policy` (String) The AWS ELB security policy for this configuration's listener, for example `ELBSecurityPolicy-TLS13-1-2-2021-06`. Applies only to an ALB (`lb_type = 1`) with `certificate_arn` set, or an NLB (`lb_type = 6`) with `certificate_arn` set and protocol `TCP` or `TLS`. When unset, the listener uses the DuploCloud default policy. Once set, the policy can be changed to another policy but not cleared; removing it from the configuration keeps the current policy.
 
 Read-Only:
 
