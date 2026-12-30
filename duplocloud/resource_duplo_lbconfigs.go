@@ -438,6 +438,110 @@ func resourceDuploServiceLBConfigsUpdate(ctx context.Context, d *schema.Resource
 	return diags
 }
 
+// lbConfigFromState builds one load balancer configuration from an lbconfigs block.
+func lbConfigFromState(tenantID, name string, lbc map[string]interface{}) (duplosdk.DuploLbConfiguration, diag.Diagnostics) {
+	item := duplosdk.DuploLbConfiguration{
+		TenantId:                  tenantID,
+		ReplicationControllerName: name,
+		LbType:                    lbc["lb_type"].(int),
+		Protocol:                  strings.ToUpper(lbc["protocol"].(string)),
+		Port:                      lbc["port"].(string),
+		HealthCheckURL:            lbc["health_check_url"].(string),
+		CertificateArn:            lbc["certificate_arn"].(string),
+		IsNative:                  lbc["is_native"].(bool),
+		IsInternal:                lbc["is_internal"].(bool),
+		ExternalTrafficPolicy:     lbc["external_traffic_policy"].(string),
+		SetIngressHealthCheck:     lbc["set_ingress_health_check"].(bool),
+		ExtraSelectorLabels:       keyValueFromStateList("extra_selector_label", lbc),
+		SkipHttpToHttps:           lbc["skip_http_to_https"].(bool),
+		SslPolicy: awsLbConfigSslPolicyToSend(lbc["lb_type"].(int), lbc["protocol"].(string),
+			lbc["certificate_arn"].(string), lbc["ssl_policy"].(string)),
+	}
+	// Build GCP settings if any GCP-specific attributes are set
+	gcpSettings := &duplosdk.DuploLbGCPSettings{}
+	hasGcpSettings := false
+
+	if v, ok := lbc["backend_config_timeout_sec"]; ok && v != nil && v.(int) > 0 {
+		gcpSettings.BackendConfigServiceTimeout = v.(int)
+		hasGcpSettings = true
+	}
+	if v, ok := lbc["gcp_enable_access_logs"]; ok && v != nil {
+		gcpSettings.EnableAccessLogs = v.(bool)
+		hasGcpSettings = true
+	}
+	if v, ok := lbc["gcp_security_policy_id"]; ok && v != nil && v.(string) != "" {
+		gcpSettings.SecurityPolicyId = v.(string)
+		hasGcpSettings = true
+	}
+	if v, ok := lbc["gcp_timeout_sec"]; ok && v != nil && v.(int) > 0 {
+		gcpSettings.TimeoutSec = v.(int)
+		hasGcpSettings = true
+	}
+	if v, ok := lbc["gcp_connection_draining_timeout_sec"]; ok && v != nil {
+		gcpSettings.ConnectionDrainingTimeoutSec = v.(int)
+		hasGcpSettings = true
+	}
+	if v, ok := lbc["gcp_http_to_https_redirect"]; ok && v != nil {
+		gcpSettings.HttpToHttpsRedirect = v.(bool)
+		hasGcpSettings = true
+	}
+	if v, ok := lbc["gcp_session_affinity"]; ok && v != nil && v.(string) != "" {
+		gcpSettings.SessionAffinity = v.(string)
+		hasGcpSettings = true
+	}
+	if v, ok := lbc["gcp_max_rate_per_endpoint"]; ok && v != nil {
+		gcpSettings.MaxRatePerEndpoint = v.(float64)
+		hasGcpSettings = true
+	}
+
+	if hasGcpSettings {
+		item.GcpSettings = gcpSettings
+	}
+
+	if v, ok := lbc["backend_protocol_version"]; ok && item.LbType == 1 {
+		item.BeProtocolVersion = strings.ToUpper(v.(string))
+	}
+	if v, ok := lbc["health_check"]; ok && len(v.([]interface{})) > 0 {
+		healthcheck := v.([]interface{})[0].(map[string]interface{})
+
+		item.HealthCheckConfig = &duplosdk.DuploLbHealthCheckConfig{}
+		item.HealthCheckConfig.HealthyThresholdCount = healthcheck["healthy_threshold"].(int)
+		item.HealthCheckConfig.UnhealthyThresholdCount = healthcheck["unhealthy_threshold"].(int)
+		item.HealthCheckConfig.HealthCheckTimeoutSeconds = healthcheck["timeout"].(int)
+		item.HealthCheckConfig.LbHealthCheckIntervalSecondsype = healthcheck["interval"].(int)
+		item.HealthCheckConfig.HttpSuccessCode = healthcheck["http_success_codes"].(string)
+		item.HealthCheckConfig.GrpcSuccessCode = healthcheck["grpc_success_codes"].(string)
+	}
+
+	// if lbType is 7, then external_port is not required
+	externalPortValue, exists := lbc["external_port"]
+	if item.LbType != 7 && (!exists || externalPortValue.(int) == 0) {
+		return item, diag.Errorf("'external_port' is required when 'lb_type' is set to %v", item.LbType)
+	} else if exists {
+		externalPort := externalPortValue.(int)
+		item.ExternalPort = &externalPort
+	} else {
+		item.ExternalPort = nil
+	}
+
+	if item.LbType == 5 {
+		item.HostNames = &[]string{lbc["host_name"].(string)}
+	}
+	if v, ok := lbc["custom_cidr"]; ok && v != nil && len(v.([]interface{})) > 0 && item.LbType == 6 {
+		item.CustomCidrs = expandStringList(v.([]interface{}))
+	}
+	if item.IsInternal {
+		item.AllowGlobalAccess = lbc["allow_global_access"].(bool)
+	}
+	if eips, ok := lbc["eip_allocations"]; ok && len(eips.([]interface{})) > 0 {
+		item.UseEIPFromPool = true
+		for _, v := range eips.([]interface{}) {
+			item.AllocationIds = append(item.AllocationIds, v.(string))
+		}
+	}
+	return item, nil
+}
+
 func resourceDuploServiceLBConfigsCreateOrUpdate(ctx context.Context, d *schema.ResourceData, m interface{}, updating bool) diag.Diagnostics {
 	var err error
 
@@ -458,104 +562,9 @@ func resourceDuploServiceLBConfigsCreateOrUpdate(ctx context.Context, d *schema.
 			for _, vLbc := range lbconfigs {
 				lbc := vLbc.(map[string]interface{})
 
-				item := duplosdk.DuploLbConfiguration{
-					TenantId:                  tenantID,
-					ReplicationControllerName: name,
-					LbType:                    lbc["lb_type"].(int),
-					Protocol:                  strings.ToUpper(lbc["protocol"].(string)),
-					Port:                      lbc["port"].(string),
-					HealthCheckURL:            lbc["health_check_url"].(string),
-					CertificateArn:            lbc["certificate_arn"].(string),
-					IsNative:                  lbc["is_native"].(bool),
-					IsInternal:                lbc["is_internal"].(bool),
-					ExternalTrafficPolicy:     lbc["external_traffic_policy"].(string),
-					SetIngressHealthCheck:     lbc["set_ingress_health_check"].(bool),
-					ExtraSelectorLabels:       keyValueFromStateList("extra_selector_label", lbc),
-					SkipHttpToHttps:           lbc["skip_http_to_https"].(bool),
-					SslPolicy: awsLbConfigSslPolicyToSend(lbc["lb_type"].(int), lbc["protocol"].(string),
-						lbc["certificate_arn"].(string), lbc["ssl_policy"].(string)),
-				}
-				// Build GCP settings if any GCP-specific attributes are set
-				gcpSettings := &duplosdk.DuploLbGCPSettings{}
-				hasGcpSettings := false
-
-				if v, ok := lbc["backend_config_timeout_sec"]; ok && v != nil && v.(int) > 0 {
-					gcpSettings.BackendConfigServiceTimeout = v.(int)
-					hasGcpSettings = true
-				}
-				if v, ok := lbc["gcp_enable_access_logs"]; ok && v != nil {
-					gcpSettings.EnableAccessLogs = v.(bool)
-					hasGcpSettings = true
-				}
-				if v, ok := lbc["gcp_security_policy_id"]; ok && v != nil && v.(string) != "" {
-					gcpSettings.SecurityPolicyId = v.(string)
-					hasGcpSettings = true
-				}
-				if v, ok := lbc["gcp_timeout_sec"]; ok && v != nil && v.(int) > 0 {
-					gcpSettings.TimeoutSec = v.(int)
-					hasGcpSettings = true
-				}
-				if v, ok := lbc["gcp_connection_draining_timeout_sec"]; ok && v != nil {
-					gcpSettings.ConnectionDrainingTimeoutSec = v.(int)
-					hasGcpSettings = true
-				}
-				if v, ok := lbc["gcp_http_to_https_redirect"]; ok && v != nil {
-					gcpSettings.HttpToHttpsRedirect = v.(bool)
-					hasGcpSettings = true
-				}
-				if v, ok := lbc["gcp_session_affinity"]; ok && v != nil && v.(string) != "" {
-					gcpSettings.SessionAffinity = v.(string)
-					hasGcpSettings = true
-				}
-				if v, ok := lbc["gcp_max_rate_per_endpoint"]; ok && v != nil {
-					gcpSettings.MaxRatePerEndpoint = v.(float64)
-					hasGcpSettings = true
-				}
-
-				if hasGcpSettings {
-					item.GcpSettings = gcpSettings
-				}
-
-				if v, ok := lbc["backend_protocol_version"]; ok && item.LbType == 1 {
-					item.BeProtocolVersion = strings.ToUpper(v.(string))
-				}
-				if v, ok := lbc["health_check"]; ok && len(v.([]interface{})) > 0 {
-					healthcheck := v.([]interface{})[0].(map[string]interface{})
-
-					item.HealthCheckConfig = &duplosdk.DuploLbHealthCheckConfig{}
-					item.HealthCheckConfig.HealthyThresholdCount = healthcheck["healthy_threshold"].(int)
-					item.HealthCheckConfig.UnhealthyThresholdCount = healthcheck["unhealthy_threshold"].(int)
-					item.HealthCheckConfig.HealthCheckTimeoutSeconds = healthcheck["timeout"].(int)
-					item.HealthCheckConfig.LbHealthCheckIntervalSecondsype = healthcheck["interval"].(int)
-					item.HealthCheckConfig.HttpSuccessCode = healthcheck["http_success_codes"].(string)
-					item.HealthCheckConfig.GrpcSuccessCode = healthcheck["grpc_success_codes"].(string)
-				}
-
-				// if lbType is 7, then external_port is not required
-				externalPortValue, exists := lbc["external_port"]
-				if item.LbType != 7 && (!exists || externalPortValue.(int) == 0) {
-					return diag.Errorf("'external_port' is required when 'lb_type' is set to %v", item.LbType)
-				} else if exists {
-					externalPort := externalPortValue.(int)
-					item.ExternalPort = &externalPort
-				} else {
-					item.ExternalPort = nil
-				}
-
-				if item.LbType == 5 {
-					item.HostNames = &[]string{lbc["host_name"].(string)}
-				}
-				if v, ok := lbc["custom_cidr"]; ok && v != nil && len(v.([]interface{})) > 0 && item.LbType == 6 {
-					item.CustomCidrs = expandStringList(v.([]interface{}))
-				}
-				if item.IsInternal {
-					item.AllowGlobalAccess = lbc["allow_global_access"].(bool)
-				}
-				if eips, ok := lbc["eip_allocations"]; ok && len(eips.([]interface{})) > 0 {
-					item.UseEIPFromPool = true
-					for _, v := range eips.([]interface{}) {
-						item.AllocationIds = append(item.AllocationIds, v.(string))
-					}
+				item, diags := lbConfigFromState(tenantID, name, lbc)
+				if diags != nil {
+					return diags
 				}
 				list = append(list, item)
 			}
