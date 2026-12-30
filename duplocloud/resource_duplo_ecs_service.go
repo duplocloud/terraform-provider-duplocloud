@@ -807,7 +807,8 @@ func ecsLoadBalancerFromState(d *schema.ResourceData, lb map[string]interface{})
 		TgCount:                   lb["target_group_count"].(int),
 		IdleTimeout:               lb["idle_timeout"].(int),
 		TcpIdleTimeoutSeconds:     lb["tcp_idle_timeout_seconds"].(int),
-		SslPolicy:                 lb["ssl_policy"].(string),
+		SslPolicy: awsLbConfigSslPolicyToSend(lb["lb_type"].(int), lb["protocol"].(string),
+			lb["certificate_arn"].(string), lb["ssl_policy"].(string)),
 	}
 
 	if lb["health_check_config"] != nil {

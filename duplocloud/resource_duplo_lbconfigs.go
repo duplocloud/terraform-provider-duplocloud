@@ -472,7 +472,8 @@ func resourceDuploServiceLBConfigsCreateOrUpdate(ctx context.Context, d *schema.
 					SetIngressHealthCheck:     lbc["set_ingress_health_check"].(bool),
 					ExtraSelectorLabels:       keyValueFromStateList("extra_selector_label", lbc),
 					SkipHttpToHttps:           lbc["skip_http_to_https"].(bool),
-					SslPolicy:                 lbc["ssl_policy"].(string),
+					SslPolicy: awsLbConfigSslPolicyToSend(lbc["lb_type"].(int), lbc["protocol"].(string),
+						lbc["certificate_arn"].(string), lbc["ssl_policy"].(string)),
 				}
 				// Build GCP settings if any GCP-specific attributes are set
 				gcpSettings := &duplosdk.DuploLbGCPSettings{}

@@ -137,3 +137,30 @@ func TestValidateRawListenerSslPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestAwsLbConfigSslPolicyToSend(t *testing.T) {
+	const policy = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
+	cases := []struct {
+		name     string
+		lbType   int
+		protocol string
+		cert     string
+		want     string
+	}{
+		{"alb https keeps policy", lbTypeALB, "HTTPS", testCertArn, policy},
+		{"alb http with cert keeps policy", lbTypeALB, "HTTP", testCertArn, policy},
+		{"nlb tls keeps policy", lbTypeNLB, "TLS", testCertArn, policy},
+		{"nlb tcp lowercase keeps policy", lbTypeNLB, "tcp", testCertArn, policy},
+		{"alb certificate removed drops policy", lbTypeALB, "HTTP", "", ""},
+		{"nlb udp drops policy", lbTypeNLB, "UDP", testCertArn, ""},
+		{"nlb certificate removed drops policy", lbTypeNLB, "TLS", "", ""},
+		{"classic lb drops policy", 0, "HTTPS", testCertArn, ""},
+		{"k8s cluster ip drops policy", 3, "TCP", testCertArn, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, awsLbConfigSslPolicyToSend(tc.lbType, tc.protocol, tc.cert, policy))
+		})
+	}
+	assert.Equal(t, "", awsLbConfigSslPolicyToSend(lbTypeALB, "HTTPS", testCertArn, ""), "unset policy stays unset")
+}

@@ -53,6 +53,17 @@ func awsLbConfigSslPolicyError(lbType int, protocol, certificateArn string) erro
 	return nil
 }
 
+// awsLbConfigSslPolicyToSend returns the ssl_policy to send for an LB configuration: empty when the
+// configuration can no longer carry one (see awsLbConfigSslPolicyError), so a policy kept in state after
+// the certificate, protocol or lb_type changes is not re-sent and rejected by the backend, which drops
+// the stored policy itself in that case.
+func awsLbConfigSslPolicyToSend(lbType int, protocol, certificateArn, sslPolicy string) string {
+	if awsLbConfigSslPolicyError(lbType, protocol, certificateArn) != nil {
+		return ""
+	}
+	return sslPolicy
+}
+
 // validateRawLbConfigSslPolicies checks every block of the list attribute listAttr in the raw configuration.
 // Only an ssl_policy written in the configuration is checked, so a value kept in state after it is removed
 // from the configuration never fails the plan. Blocks with unknown values are skipped until apply.
