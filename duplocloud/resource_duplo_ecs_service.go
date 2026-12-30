@@ -427,7 +427,7 @@ func resourceDuploEcsService() *schema.Resource {
 }
 
 func validateEcsServiceParameters(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
-	return validateRawLbConfigSslPolicies(diff.GetRawConfig(), "load_balancer")
+	return validateRawLbConfigSslPolicies(diff.GetRawConfig(), "load_balancer", plannedLbStringFromDiff(diff))
 }
 
 // READ resource

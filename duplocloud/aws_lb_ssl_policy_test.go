@@ -102,7 +102,7 @@ func TestValidateRawLbConfigSslPolicies(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateRawLbConfigSslPolicies(tc.raw, "lbconfigs")
+			err := validateRawLbConfigSslPolicies(tc.raw, "lbconfigs", nil)
 			if tc.wantErr == "" {
 				assert.NoError(t, err)
 				return
@@ -163,4 +163,42 @@ func TestAwsLbConfigSslPolicyToSend(t *testing.T) {
 		})
 	}
 	assert.Equal(t, "", awsLbConfigSslPolicyToSend(lbTypeALB, "HTTPS", testCertArn, ""), "unset policy stays unset")
+}
+
+func TestValidateRawLbConfigSslPoliciesPlannedCertificate(t *testing.T) {
+	policy := cty.StringVal("ELBSecurityPolicy-TLS13-1-2-2021-06")
+	cert := cty.StringVal(testCertArn)
+	noCert := cty.NullVal(cty.String)
+	plannedCert := func(value string, known bool) plannedLbString {
+		return func(key string) (string, bool) {
+			if key != "lbconfigs.0.certificate_arn" {
+				t.Fatalf("unexpected planned key %q", key)
+			}
+			return value, known
+		}
+	}
+	cases := []struct {
+		name    string
+		raw     cty.Value
+		planned plannedLbString
+		wantErr string
+	}{
+		{"null cert uses planned cert", lbRawConfig(lbBlock(policy, noCert, lbTypeALB, "HTTPS")), plannedCert(testCertArn, true), ""},
+		{"null cert with empty planned cert is rejected", lbRawConfig(lbBlock(policy, noCert, lbTypeALB, "HTTPS")), plannedCert("", true), "lbconfigs.0: ssl_policy requires certificate_arn"},
+		{"null cert with unknown planned cert is skipped", lbRawConfig(lbBlock(policy, noCert, lbTypeALB, "HTTPS")), plannedCert("", false), ""},
+		{"configured cert wins over planned", lbRawConfig(lbBlock(policy, cert, lbTypeALB, "HTTPS")), func(string) (string, bool) {
+			t.Fatal("planned value must not be read when certificate_arn is configured")
+			return "", false
+		}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateRawLbConfigSslPolicies(tc.raw, "lbconfigs", tc.planned)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }

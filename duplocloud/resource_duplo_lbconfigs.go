@@ -778,7 +778,7 @@ func flattenDuploServiceLbConfiguration(lb *duplosdk.DuploLbConfiguration) map[s
 }
 
 func validateLBConfigParameters(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
-	if err := validateRawLbConfigSslPolicies(diff.GetRawConfig(), "lbconfigs"); err != nil {
+	if err := validateRawLbConfigSslPolicies(diff.GetRawConfig(), "lbconfigs", plannedLbStringFromDiff(diff)); err != nil {
 		return err
 	}
 	lbconfs := diff.Get("lbconfigs").([]interface{})

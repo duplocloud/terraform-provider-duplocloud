@@ -64,10 +64,27 @@ func awsLbConfigSslPolicyToSend(lbType int, protocol, certificateArn, sslPolicy 
 	return sslPolicy
 }
 
+// plannedLbString reads a planned string attribute by its flat key (such as "lbconfigs.0.certificate_arn");
+// the bool is false when the planned value is not known yet.
+type plannedLbString func(key string) (string, bool)
+
+// plannedLbStringFromDiff reads planned values from a resource diff.
+func plannedLbStringFromDiff(diff *schema.ResourceDiff) plannedLbString {
+	return func(key string) (string, bool) {
+		if !diff.NewValueKnown(key) {
+			return "", false
+		}
+		v, _ := diff.Get(key).(string)
+		return v, true
+	}
+}
+
 // validateRawLbConfigSslPolicies checks every block of the list attribute listAttr in the raw configuration.
+// A certificate_arn left null in the configuration falls back to its planned value (it is Optional+Computed
+// in lbconfigs), so the check sees the certificate the update will send.
 // Only an ssl_policy written in the configuration is checked, so a value kept in state after it is removed
 // from the configuration never fails the plan. Blocks with unknown values are skipped until apply.
-func validateRawLbConfigSslPolicies(raw cty.Value, listAttr string) error {
+func validateRawLbConfigSslPolicies(raw cty.Value, listAttr string, planned plannedLbString) error {
 	if !raw.IsKnown() || raw.IsNull() {
 		return nil
 	}
@@ -84,7 +101,11 @@ func validateRawLbConfigSslPolicies(raw cty.Value, listAttr string) error {
 		}
 		lbType, lbTypeKnown := knownRawInt(block.GetAttr("lb_type"))
 		protocol, protocolKnown := knownRawStringOrEmpty(block.GetAttr("protocol"))
-		certificateArn, certKnown := knownRawStringOrEmpty(block.GetAttr("certificate_arn"))
+		rawCert := block.GetAttr("certificate_arn")
+		certificateArn, certKnown := knownRawStringOrEmpty(rawCert)
+		if rawCert.IsKnown() && rawCert.IsNull() && planned != nil {
+			certificateArn, certKnown = planned(fmt.Sprintf("%s.%d.certificate_arn", listAttr, i))
+		}
 		if !lbTypeKnown || !protocolKnown || !certKnown {
 			continue
 		}
