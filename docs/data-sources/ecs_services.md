@@ -100,6 +100,7 @@ Read-Only:
 - `port` (String)
 - `protocol` (String)
 - `replication_controller_name` (String)
+- `ssl_policy` (String)
 - `target_group_count` (Number)
 - `tcp_idle_timeout_seconds` (Number)
 - `webaclid` (String)

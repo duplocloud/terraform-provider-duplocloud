@@ -47,6 +47,7 @@ resource "duplocloud_duplo_service_lbconfigs" "myservice2" {
     port                     = "80"
     protocol                 = "HTTPS"
     certificate_arn          = "certificate:arn"
+    ssl_policy               = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09" # optional, requires certificate_arn
     backend_protocol_version = "HTTP2"
     health_check {
       healthy_threshold   = 4

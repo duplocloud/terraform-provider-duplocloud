@@ -87,3 +87,21 @@ resource "duplocloud_ecs_service" "myservice" {
     expression = "attribute:ecs.instance-type =~ t3.*"
   }
 }
+
+# Example to create ecs service behind an HTTPS ALB listener with a custom TLS security policy
+resource "duplocloud_ecs_service" "myservice_https" {
+  tenant_id       = duplocloud_tenant.myapp.tenant_id
+  name            = "myecsservicehttps"
+  task_definition = duplocloud_ecs_task_definition.myservice.arn
+  replicas        = 2
+  load_balancer {
+    lb_type            = 1
+    port               = "8080"
+    external_port      = 443
+    protocol           = "HTTPS"
+    certificate_arn    = "<acm-certificate-arn>"
+    ssl_policy         = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
+    health_check_url   = "/healthcheck"
+    target_group_count = 1
+  }
+}

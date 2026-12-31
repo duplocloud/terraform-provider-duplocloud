@@ -182,8 +182,13 @@ func awsLoadBalancerListenerSchema() map[string]*schema.Schema {
 			Computed: true,
 		},
 		"ssl_policy": {
-			Type:     schema.TypeString,
-			Computed: true,
+			Description: "The AWS ELB security policy for an HTTPS or TLS listener, for example `ELBSecurityPolicy-TLS13-1-2-2021-06`. " +
+				"When unset, the listener uses the DuploCloud default policy. Changing this value replaces the listener.",
+			Type:             schema.TypeString,
+			Optional:         true,
+			Computed:         true,
+			ForceNew:         true,
+			ValidateDiagFunc: validateAwsLbSslPolicyName(),
 		},
 	}
 
@@ -205,8 +210,13 @@ func resourceAwsLoadBalancerListener() *schema.Resource {
 			Create: schema.DefaultTimeout(3 * time.Minute),
 			Delete: schema.DefaultTimeout(3 * time.Minute),
 		},
-		Schema: awsLoadBalancerListenerSchema(),
+		Schema:        awsLoadBalancerListenerSchema(),
+		CustomizeDiff: validateAwsLoadBalancerListenerSslPolicy,
 	}
+}
+
+func validateAwsLoadBalancerListenerSslPolicy(ctx context.Context, diff *schema.ResourceDiff, m interface{}) error {
+	return validateRawListenerSslPolicy(diff.GetRawConfig())
 }
 
 // READ resource
@@ -412,6 +422,7 @@ func expandAwsLoadBalancerListener(d *schema.ResourceData) duplosdk.DuploAwsLbLi
 	duploObject := duplosdk.DuploAwsLbListenerCreate{
 		Port:           d.Get("port").(int),
 		Protocol:       protocol,
+		SslPolicy:      d.Get("ssl_policy").(string),
 		DefaultActions: actions,
 	}
 	if v, ok := d.GetOk("certificate_arn"); ok && v != nil {
