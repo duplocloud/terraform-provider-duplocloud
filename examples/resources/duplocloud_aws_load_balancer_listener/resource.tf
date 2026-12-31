@@ -55,3 +55,19 @@ resource "duplocloud_aws_load_balancer_listener" "myapp-listener1" {
     }
   }
 }
+
+resource "duplocloud_aws_load_balancer_listener" "myapp-https-listener" {
+  tenant_id          = duplocloud_tenant.myapp.tenant_id
+  load_balancer_name = duplocloud_aws_load_balancer.myapp.name
+  port               = 443
+  protocol           = "HTTPS"
+  certificate_arn    = "<acm-certificate-arn>"
+  ssl_policy         = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09" # changing this replaces the listener
+  default_actions {
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "Not Found"
+      status_code  = "404"
+    }
+  }
+}
